@@ -334,6 +334,14 @@ fn prepare_writes_the_digest_and_returns_a_prompt() {
     assert!(handoff
         .prompt
         .contains("Claude Code, session 6bc5bcd1-9c89"));
+    assert!(
+        handoff
+            .prompt
+            .starts_with("Rules for this handoff:\n- Write in English"),
+        "rules come before any history"
+    );
+    assert!(!handoff.prompt.contains("language I used"));
+    assert!(digest.starts_with("# Handoff from Claude Code\n\nRules for this handoff:"));
     assert_eq!(handoff.omitted_items, 0);
 
     let again =
