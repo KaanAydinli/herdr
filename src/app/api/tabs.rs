@@ -59,6 +59,12 @@ impl App {
             })
         });
         let tab_idx = if let Some((idx, pane)) = existing {
+            if let Some(runtime) =
+                self.state
+                    .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane)
+            {
+                runtime.set_kitty_png_forwarding(true);
+            }
             self.state.focus_pane_in_workspace(ws_idx, pane);
             idx
         } else {
@@ -84,6 +90,7 @@ impl App {
                 Ok(created) => created,
                 Err(err) => return encode_error(id, "editor_unavailable", err.to_string()),
             };
+            runtime.set_kitty_png_forwarding(true);
             ws.tabs[idx].set_custom_name("Code".into());
             let pane = ws.tabs[idx].root_pane;
             if let Some(state) = ws.pane_state_mut(pane) {
@@ -119,6 +126,12 @@ impl App {
             (terminal.launch_argv.as_ref() == Some(&argv)).then_some(*pane)
         });
         if let Some(pane) = existing {
+            if let Some(runtime) =
+                self.state
+                    .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane)
+            {
+                runtime.set_kitty_png_forwarding(true);
+            }
             self.state.focus_pane_in_workspace(ws_idx, pane);
             let tab = &mut self.state.workspaces[ws_idx].tabs[tab_idx];
             tab.zoomed = tab.panes.len() > 1;
@@ -139,6 +152,7 @@ impl App {
                 Ok(pane) => pane,
                 Err(err) => return encode_error(id, "editor_unavailable", err.to_string()),
             };
+            new_pane.runtime.set_kitty_png_forwarding(true);
             let pane_id = new_pane.pane_id;
             if let Some(state) = self.state.workspaces[ws_idx].pane_state_mut(pane_id) {
                 state.right_click_passthrough = true;

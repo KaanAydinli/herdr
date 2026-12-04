@@ -585,6 +585,52 @@ async fn client_shell_evicts_least_recently_visible_offscreen_terminal_images() 
     assert_eq!(retained_ids(&rehidden), expected);
 }
 
+#[tokio::test]
+async fn client_shell_retains_terminal_images_across_tab_switches_without_reupload() {
+    let (mut server, _control_rx, client_rx, _pane) = retained_test_server_with_control(
+        b"\x1b_Ga=T,f=32,t=d,i=7,s=1,v=1,c=1,r=1,q=2;/wAA/w==\x1b\\",
+    );
+    server.app.state.workspaces[0].test_add_tab(Some("other"));
+    let client = server.clients.get_mut(&1).unwrap();
+    client.mode = ClientConnectionMode::ClientShell;
+    client.render_state =
+        crate::server::render_stream::ClientRenderState::new(RenderEncoding::SemanticFrame);
+    client.cell_size = crate::kitty_graphics::HostCellSize {
+        width_px: 10,
+        height_px: 20,
+    };
+    let render = |server: &mut HeadlessServer| {
+        server.render_and_stream();
+        let message = read_server_message(receive_render(&client_rx, Duration::from_millis(100)));
+        let ServerMessage::PaneSurface(surface) = message else {
+            panic!("expected client shell pane surface");
+        };
+        surface.graphics
+    };
+
+    let shown = render(&mut server);
+    assert_eq!(shown.placements.len(), 1);
+    assert_eq!(shown.assets.len(), 1);
+    let key = shown.assets[0].key.clone();
+
+    // Switching to another tab hides the placement while retaining the uploaded asset.
+    server.app.state.switch_workspace_tab(0, 1);
+    let other_tab = render(&mut server);
+    assert!(other_tab.placements.is_empty());
+    assert!(other_tab.assets.is_empty());
+    assert_eq!(other_tab.retained_assets, vec![key.clone()]);
+
+    // Returning to the original tab reuses the retained image with zero asset traffic.
+    server.app.state.switch_workspace_tab(0, 0);
+    let returned = render(&mut server);
+    assert_eq!(returned.placements.len(), 1);
+    assert_eq!(returned.placements[0].asset, key);
+    assert!(
+        returned.assets.is_empty(),
+        "returning to a tab must reuse retained graphics instead of re-sending pixels"
+    );
+}
+
 fn fill_render_lane(server: &HeadlessServer) {
     let queued = HeadlessServer::frame_server_message(&ServerMessage::ReloadSoundConfig)
         .expect("dummy frame");

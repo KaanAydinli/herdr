@@ -1,13 +1,28 @@
 //! Lossless local VTE presentation. Geometry comes from the same clipped scene
-//! used for native Kitty placement. Pixel work only happens at the output boundary.
+//! used for native Kitty placement. Decoded PNG/RGB sources are LRU-cached so
+//! panning and zooming a single-layer preview run in a few milliseconds.
+use std::collections::VecDeque;
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use image::{imageops, ImageFormat, ImageReader, RgbImage, RgbaImage};
 
 use super::{clipped_placement, HostPlacement};
 
 const MAX_PIXELS: u64 = 8 * 1024 * 1024;
+const MAX_DECODED_CACHE: usize = 6;
+
+struct DecodedEntry {
+    data: Arc<[u8]>,
+    size: (u32, u32),
+    format: u32,
+    image: Arc<RgbaImage>,
+}
+
+fn decoded_cache() -> &'static Mutex<VecDeque<DecodedEntry>> {
+    static CACHE: OnceLock<Mutex<VecDeque<DecodedEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Bounds {
@@ -76,7 +91,7 @@ impl Layer {
         })
     }
 
-    fn decode(&self) -> Option<RgbaImage> {
+    fn decode_fresh(&self) -> Option<RgbaImage> {
         let (w, h) = self.size;
         let n = (u64::from(w) * u64::from(h)) as usize;
         match self.format {
@@ -102,10 +117,56 @@ impl Layer {
             _ => None,
         }
     }
+
+    fn decode_cached(&self) -> Option<Arc<RgbaImage>> {
+        if let Ok(mut cache) = decoded_cache().lock() {
+            if let Some(pos) = cache.iter().position(|entry| {
+                Arc::ptr_eq(&entry.data, &self.data)
+                    && entry.size == self.size
+                    && entry.format == self.format
+            }) {
+                let entry = cache.remove(pos)?;
+                let image = Arc::clone(&entry.image);
+                cache.push_back(entry);
+                return Some(image);
+            }
+        }
+        let image = Arc::new(self.decode_fresh()?);
+        if let Ok(mut cache) = decoded_cache().lock() {
+            while cache.len() >= MAX_DECODED_CACHE {
+                cache.pop_front();
+            }
+            cache.push_back(DecodedEntry {
+                data: Arc::clone(&self.data),
+                size: self.size,
+                format: self.format,
+                image: Arc::clone(&image),
+            });
+        }
+        Some(image)
+    }
 }
 
 fn fits(w: u32, h: u32) -> bool {
     w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_PIXELS
+}
+
+/// Fast row-wise RGBA crop without alpha blending.
+fn crop_rgba(img: &RgbaImage, s: Bounds) -> Option<RgbaImage> {
+    if s.x.checked_add(s.w)? > img.width() || s.y.checked_add(s.h)? > img.height() {
+        return None;
+    }
+    let src_stride = usize::try_from(img.width()).ok()?.checked_mul(4)?;
+    let dst_stride = usize::try_from(s.w).ok()?.checked_mul(4)?;
+    let x_bytes = usize::try_from(s.x).ok()?.checked_mul(4)?;
+    let mut out = vec![0u8; dst_stride.checked_mul(usize::try_from(s.h).ok()?)?];
+    let src = img.as_raw();
+    for row in 0..s.h as usize {
+        let src_off = (s.y as usize + row) * src_stride + x_bytes;
+        let dst_off = row * dst_stride;
+        out[dst_off..dst_off + dst_stride].copy_from_slice(&src[src_off..src_off + dst_stride]);
+    }
+    RgbaImage::from_raw(s.w, s.h, out)
 }
 
 pub(crate) fn composite(layers: &[Layer]) -> Option<(u32, u32, RgbaImage)> {
@@ -122,13 +183,25 @@ pub(crate) fn composite(layers: &[Layer]) -> Option<(u32, u32, RgbaImage)> {
     if !fits(w, h) {
         return None;
     }
+    // Single-layer fast path: reuse cached decoded RGBA, direct memcpy crop, no alpha-blend pass.
     if let [layer] = layers {
-        if layer.source == (Bounds { x: 0, y: 0, w, h }) && layer.size == (w, h) {
-            return Some((x, y, layer.decode()?));
+        let s = layer.source;
+        let img = layer.decode_cached()?;
+        if s == (Bounds { x: 0, y: 0, w, h }) && layer.size == (w, h) {
+            return Some((x, y, (*img).clone()));
         }
+        let cropped = crop_rgba(&img, s)?;
+        if (w, h) == (s.w, s.h) {
+            return Some((x, y, cropped));
+        }
+        return Some((
+            x,
+            y,
+            imageops::resize(&cropped, w, h, imageops::FilterType::Triangle),
+        ));
     }
     let mut canvas = RgbaImage::new(w, h);
-    let mut decoded: Option<(&Layer, RgbaImage)> = None;
+    let mut decoded: Option<(&Layer, Arc<RgbaImage>)> = None;
     let mut budget = MAX_PIXELS * 8;
     for layer in layers {
         let d = layer.dest;
@@ -139,19 +212,19 @@ pub(crate) fn composite(layers: &[Layer]) -> Option<(u32, u32, RgbaImage)> {
                 || last.format != layer.format
         }) {
             budget = budget.checked_sub(u64::from(layer.size.0) * u64::from(layer.size.1))?;
-            decoded = Some((layer, layer.decode()?));
+            decoded = Some((layer, layer.decode_cached()?));
         }
         budget = budget.checked_sub(u64::from(d.w) * u64::from(d.h))?;
         let img = &decoded.as_ref()?.1;
         if s.x.checked_add(s.w)? > img.width() || s.y.checked_add(s.h)? > img.height() {
             return None;
         }
-        let view = imageops::crop_imm(img, s.x, s.y, s.w, s.h);
+        let view = imageops::crop_imm(img.as_ref(), s.x, s.y, s.w, s.h);
         let (dx, dy) = (i64::from(d.x - x), i64::from(d.y - y));
         if (d.w, d.h) == (s.w, s.h) {
             imageops::overlay(&mut canvas, &*view, dx, dy);
         } else {
-            let scaled = imageops::resize(&*view, d.w, d.h, imageops::FilterType::Lanczos3);
+            let scaled = imageops::resize(&*view, d.w, d.h, imageops::FilterType::Triangle);
             imageops::overlay(&mut canvas, &scaled, dx, dy);
         }
     }

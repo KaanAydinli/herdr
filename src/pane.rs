@@ -3656,6 +3656,10 @@ impl PaneRuntime {
         self.terminal.kitty_image_fingerprints(image_ids)
     }
 
+    pub(crate) fn set_kitty_png_forwarding(&self, enabled: bool) {
+        self.terminal.set_kitty_png_forwarding(enabled);
+    }
+
     pub fn keyboard_protocol(&self) -> crate::input::KeyboardProtocol {
         let fallback = crate::input::KeyboardProtocol::from_kitty_flags(
             self.kitty_keyboard_flags.load(Ordering::Relaxed),

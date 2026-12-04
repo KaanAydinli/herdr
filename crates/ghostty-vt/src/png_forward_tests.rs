@@ -230,3 +230,33 @@ fn chunked_png_forwarding_inherits_quiet_mode() {
     assert_eq!(terminal.kitty_image_placements().unwrap()[0].data, bytes);
     assert_eq!(PNG_DECODE_CALLS.get(), before);
 }
+
+#[test]
+fn png_forwarding_preserves_image_across_inplace_source_rect_updates() {
+    let bytes = fixture_size(64, 32);
+    let mut terminal = terminal();
+    let before = PNG_DECODE_CALLS.get();
+    terminal.write(
+        format!(
+            "\x1b[H\x1b_Ga=T,f=100,i=7,p=1,c=8,r=4,C=1,q=2;{}\x1b\\",
+            base64::engine::general_purpose::STANDARD.encode(&bytes)
+        )
+        .as_bytes(),
+    );
+    let initial = terminal.kitty_image_placements().unwrap();
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].format, KittyImageFormat::Png);
+    let fingerprint = initial[0].data_fingerprint;
+
+    // Updating placement p=1 with a source rectangle replaces it in place with zero decode.
+    terminal.write(b"\x1b[H\x1b_Ga=p,i=7,p=1,x=8,y=4,w=32,h=16,c=8,r=4,C=1,q=2;\x1b\\");
+    let zoomed = terminal.kitty_image_placements().unwrap();
+    assert_eq!(zoomed.len(), 1);
+    assert_eq!(zoomed[0].format, KittyImageFormat::Png);
+    assert_eq!(zoomed[0].data_fingerprint, fingerprint);
+    assert_eq!(zoomed[0].render.source_x, 8);
+    assert_eq!(zoomed[0].render.source_y, 4);
+    assert_eq!(zoomed[0].render.source_width, 32);
+    assert_eq!(zoomed[0].render.source_height, 16);
+    assert_eq!(PNG_DECODE_CALLS.get(), before);
+}

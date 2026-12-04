@@ -1,6 +1,7 @@
 //! Workspace-hosted editor. Input and filesystem changes wake a single UI loop.
 mod bitmap;
 mod document;
+mod docx;
 mod explorer;
 mod files;
 mod highlight;
@@ -43,6 +44,8 @@ enum Message {
     Deleted(PathBuf, io::Result<()>),
     Results(u64, Vec<Hit>),
     Preview(u64, io::Result<preview::Rendered>),
+    Prefetch(PathBuf, preview::CacheKey, io::Result<preview::Rendered>),
+    Status(String),
 }
 
 #[derive(Default)]
@@ -121,6 +124,9 @@ struct Geometry {
     toggle_preview: Rect,
     previous_page: Rect,
     next_page: Rect,
+    zoom_out: Rect,
+    zoom_reset: Rect,
+    zoom_in: Rect,
     compare_buttons: Vec<(Rect, KeyCode)>,
     picker: Rect,
     narrow: bool,
@@ -129,7 +135,6 @@ struct Geometry {
 struct Editor {
     files: Files,
     docs: Vec<FileTab>,
-    rendering: bool,
     render_id: u64,
     active: usize,
     tree: bool,
@@ -148,6 +153,8 @@ struct Editor {
     clipboard: String,
     copy_on_select: bool,
     selecting_text: bool,
+    panning_preview: Option<(u16, u16)>,
+    cell: bitmap::CellPixels,
 }
 
 pub fn run() -> io::Result<()> {
@@ -167,10 +174,10 @@ pub fn run() -> io::Result<()> {
     .map_err(io::Error::other)?;
     let mut files = Files::new(std::env::current_dir()?.canonicalize()?, watcher)?;
     files.watch(&[])?;
+    let cell = bitmap::CellPixels::read();
     let mut editor = Editor {
         files,
         docs: vec![],
-        rendering: false,
         render_id: 0,
         active: 0,
         tree: crossterm::terminal::size()?.0 >= 80,
@@ -189,23 +196,29 @@ pub fn run() -> io::Result<()> {
         clipboard: String::new(),
         copy_on_select: crate::config::Config::load().config.ui.copy_on_select,
         selecting_text: false,
+        panning_preview: None,
+        cell,
     };
-    // Ask the owning server to forward ordinary right-clicks to this editor pane.
+    // Warm up syntax grammars off the UI thread so the first opened source file highlights immediately.
+    thread::spawn(highlight::warm_up);
+    // Ask the owning server to forward ordinary right-clicks to this editor pane without blocking startup.
     if let Ok(pane_id) = std::env::var(crate::integration::HERDR_PANE_ID_ENV_VAR) {
-        use crate::api::schema::{Method, PaneInputSetParams, PaneRightClickTarget, Request};
-        if let Err(err) = crate::api::client::ApiClient::local().request(Request {
-            id: "editor:right-click".into(),
-            method: Method::PaneInputSet(PaneInputSetParams {
-                pane_id,
-                right_click: PaneRightClickTarget::Pane,
-            }),
-        }) {
-            editor.status = format!("File menu unavailable ({err})");
-        }
+        let status_tx = tx.clone();
+        thread::spawn(move || {
+            use crate::api::schema::{Method, PaneInputSetParams, PaneRightClickTarget, Request};
+            if let Err(err) = crate::api::client::ApiClient::local().request(Request {
+                id: "editor:right-click".into(),
+                method: Method::PaneInputSet(PaneInputSetParams {
+                    pane_id,
+                    right_click: PaneRightClickTarget::Pane,
+                }),
+            }) {
+                let _ = status_tx.send(Message::Status(format!("File menu unavailable ({err})")));
+            }
+        });
     }
     let mut terminal = ratatui::try_init()?;
     let mut display = bitmap::Display::default();
-    let mut cell = bitmap::CellPixels::read();
     let result = (|| {
         execute!(
             io::stdout(),
@@ -233,20 +246,36 @@ pub fn run() -> io::Result<()> {
         loop {
             let size = terminal.size()?;
             let (_, area, _, _) = editor.layout(Rect::new(0, 0, size.width, size.height));
+            let cell = editor.cell;
             editor.prepare_view(area, cell);
             let mut geometry = Geometry::default();
-            terminal.draw(|f| geometry = editor.draw(f))?;
-            let unobstructed =
-                editor.search.is_none() && editor.close_menu.is_none() && editor.compare.is_none();
-            let image = editor
-                .docs
-                .get(editor.active)
-                .and_then(FileTab::preview)
-                .filter(|_| unobstructed)
-                .and_then(preview::Preview::bitmap);
-            display.sync(&mut io::stdout(), image, geometry.editor, cell)?;
+            // Bracket text and Kitty placement in a synchronized frame to avoid tearing and double SSH frames.
+            {
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(b"\x1b[?2026h")?;
+            }
+            let draw_result = (|| -> io::Result<()> {
+                terminal.draw(|f| geometry = editor.draw(f))?;
+                let unobstructed = editor.search.is_none()
+                    && editor.close_menu.is_none()
+                    && editor.compare.is_none();
+                let image = editor
+                    .docs
+                    .get(editor.active)
+                    .and_then(FileTab::preview)
+                    .filter(|_| unobstructed)
+                    .and_then(preview::Preview::bitmap_view);
+                display.sync(&mut io::stdout(), image, geometry.editor, cell)?;
+                Ok(())
+            })();
+            {
+                let mut stdout = io::stdout().lock();
+                let _ = stdout.write_all(b"\x1b[?2026l");
+                let _ = stdout.flush();
+            }
+            draw_result?;
             editor.geometry = geometry;
-            let msg = if editor
+            let first = if editor
                 .docs
                 .get(editor.active)
                 .filter(|tab| tab.preview().is_none())
@@ -254,54 +283,88 @@ pub fn run() -> io::Result<()> {
                 .is_some_and(|d| d.colors.pending)
             {
                 match rx.try_recv() {
-                    Ok(msg) => msg,
-                    Err(mpsc::TryRecvError::Empty) => continue,
+                    Ok(msg) => Some(msg),
+                    Err(mpsc::TryRecvError::Empty) => None,
                     Err(e) => return Err(io::Error::other(e)),
                 }
             } else {
-                rx.recv().map_err(io::Error::other)?
+                Some(rx.recv().map_err(io::Error::other)?)
             };
-            match msg {
-                Message::Input(Ok(Event::Resize(..))) => cell = bitmap::CellPixels::read(),
-                Message::Input(ev) => match editor.input(ev?) {
-                    Ok(true) => break,
-                    Err(e) => editor.status = e.to_string(),
-                    _ => {}
-                },
-                Message::Preview(id, result) => {
-                    editor.rendering = false;
-                    if let Some(view) = editor
-                        .docs
-                        .iter_mut()
-                        .filter_map(FileTab::preview_mut)
-                        .find(|v| v.matches_request(id))
-                    {
-                        view.accept(id, result);
+            let Some(mut msg) = first else {
+                continue;
+            };
+            let mut should_quit = false;
+            loop {
+                match msg {
+                    Message::Input(Ok(Event::Resize(..))) => {
+                        editor.cell = bitmap::CellPixels::read()
                     }
-                }
-                Message::Deleted(path, result) => {
-                    if let Err(err) = editor.finish_delete(path, result) {
-                        editor.status = err.to_string();
+                    Message::Input(ev) => match editor.input(ev?) {
+                        Ok(true) => {
+                            should_quit = true;
+                            break;
+                        }
+                        Err(e) => editor.status = e.to_string(),
+                        _ => {}
+                    },
+                    Message::Preview(id, result) => {
+                        let area_height = editor.geometry.editor.height;
+                        if let Some(view) = editor
+                            .docs
+                            .iter_mut()
+                            .filter_map(FileTab::any_preview_mut)
+                            .find(|v| v.matches_request(id))
+                        {
+                            view.accept(id, area_height, result);
+                        }
                     }
-                }
-                Message::Disk => {
-                    if let Err(e) = editor.refresh() {
-                        editor.status = e.to_string();
+                    Message::Prefetch(path, key, result) => {
+                        if let Some(view) = editor
+                            .docs
+                            .iter_mut()
+                            .find(|tab| tab.path() == path)
+                            .and_then(FileTab::any_preview_mut)
+                        {
+                            view.accept_prefetch(key, result);
+                        }
                     }
-                }
-                Message::Results(id, hits) => {
-                    if id == editor.serial {
-                        if let Some(s) = &mut editor.search {
-                            s.hits = hits;
-                            s.job = None;
+                    Message::Status(status) => {
+                        if editor.status.is_empty() {
+                            editor.status = status;
+                        }
+                    }
+                    Message::Deleted(path, result) => {
+                        if let Err(err) = editor.finish_delete(path, result) {
+                            editor.status = err.to_string();
+                        }
+                    }
+                    Message::Disk => {
+                        if let Err(e) = editor.refresh() {
+                            editor.status = e.to_string();
+                        }
+                    }
+                    Message::Results(id, hits) => {
+                        if id == editor.serial {
+                            if let Some(s) = &mut editor.search {
+                                s.hits = hits;
+                                s.job = None;
+                            }
                         }
                     }
                 }
+                match rx.try_recv() {
+                    Ok(next) => msg = next,
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(e) => return Err(io::Error::other(e)),
+                }
+            }
+            if should_quit {
+                break;
             }
         }
         Ok(())
     })();
-    let _ = display.sync(&mut io::stdout(), None, Rect::default(), cell);
+    let _ = display.clear_all(&mut io::stdout());
     let _ = execute!(
         io::stdout(),
         crossterm::cursor::SetCursorStyle::DefaultUserShape,
@@ -317,16 +380,35 @@ impl Editor {
         let Some(tab) = self.docs.get_mut(self.active) else {
             return;
         };
-        if let Some(preview) = tab.preview() {
-            if self.rendering || !preview.needs_render(area, cell) {
-                return;
+        if tab.preview().is_some() {
+            let path = tab.path().to_owned();
+            let draft_docx = tab.docx() && tab.dirty();
+            let draft_source = draft_docx.then(|| {
+                tab.doc()
+                    .map(|d| d.area.lines().join("\n"))
+                    .unwrap_or_default()
+            });
+            if let Some(preview) = tab.preview_mut() {
+                if preview.try_apply_cache(area) {
+                    preview.maybe_prefetch(path, draft_source, area, cell, self.tx.clone());
+                    return;
+                }
+                if !preview.needs_render(area) {
+                    return;
+                }
             }
             let source = tab.doc().map(|d| d.area.lines().join("\n"));
-            let path = tab.path().to_owned();
             if let Some(preview) = tab.preview_mut() {
                 self.render_id += 1;
-                self.rendering = true;
-                preview.start(self.render_id, path, source, area, cell, self.tx.clone());
+                preview.start(
+                    self.render_id,
+                    path,
+                    source,
+                    draft_docx,
+                    area,
+                    cell,
+                    self.tx.clone(),
+                );
             }
         } else if let Some(doc) = tab.doc_mut() {
             syntax::prepare(area, doc);
@@ -337,8 +419,8 @@ impl Editor {
         let Some(tab) = self.docs.get_mut(self.active) else {
             return;
         };
-        if tab.markdown() {
-            tab.toggle_markdown();
+        if tab.markdown() || tab.docx() {
+            tab.toggle_source_preview();
         } else if let Some(p) = tab.preview_mut() {
             p.toggle_pdf();
         }
@@ -471,6 +553,7 @@ impl Editor {
             self.compare = Some(Compare { disk, row });
         } else if d.dirty {
             d.save(disk.as_deref())?;
+            self.docs[self.active].mark_source_edited();
             self.status = "Saved".into();
         }
         Ok(())
@@ -506,6 +589,7 @@ impl Editor {
             })
         ) {
             self.selecting_text = false;
+            self.panning_preview = None;
         }
         if let Event::Resize(w, _) = ev {
             if w < 80 && !self.geometry.narrow {
@@ -566,15 +650,14 @@ impl Editor {
                 KeyCode::Down => c.row = c.row.saturating_add(1),
                 KeyCode::Char('w' | 'W') => {
                     doc.save(c.disk.as_deref())?;
+                    self.docs[self.active].mark_source_edited();
                     self.compare = None;
                     self.status = "Saved".into();
                 }
                 KeyCode::Char('r' | 'R') => {
                     if let Some(text) = doc.disk()? {
                         doc.reload(text);
-                        if let Some(preview) = self.docs[self.active].preview_mut() {
-                            preview.invalidate();
-                        }
+                        self.docs[self.active].mark_source_edited();
                         self.compare = None;
                     } else {
                         self.status = "File was removed".into();
@@ -604,6 +687,7 @@ impl Editor {
                     if d.area.insert_str(text) {
                         d.dirty = true;
                         d.colors.invalidate(from);
+                        self.docs[self.active].mark_source_edited();
                     }
                 }
             }
@@ -635,20 +719,66 @@ impl Editor {
             self.toggle_preview();
             return Ok(false);
         }
-        if !key.modifiers.contains(KeyModifiers::CONTROL) {
-            if let Some(view) = self
-                .docs
-                .get_mut(self.active)
-                .and_then(FileTab::preview_mut)
-            {
-                let h = self.geometry.editor.height;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(view) = self
+            .docs
+            .get_mut(self.active)
+            .and_then(FileTab::preview_mut)
+        {
+            let area = self.geometry.editor;
+            let cell = self.cell;
+            if ctrl {
                 match key.code {
-                    KeyCode::Left => view.set_page(-1),
-                    KeyCode::Right => view.set_page(1),
-                    KeyCode::Up => view.scroll(-1, h),
-                    KeyCode::Down => view.scroll(1, h),
-                    KeyCode::PageUp => view.scroll(-isize::try_from(h).unwrap_or(isize::MAX), h),
-                    KeyCode::PageDown => view.scroll(isize::try_from(h).unwrap_or(isize::MAX), h),
+                    KeyCode::Char('+' | '=') => {
+                        view.zoom_step(1);
+                        return Ok(false);
+                    }
+                    KeyCode::Char('-' | '_') => {
+                        view.zoom_step(-1);
+                        return Ok(false);
+                    }
+                    KeyCode::Char('0') => {
+                        view.reset_zoom();
+                        return Ok(false);
+                    }
+                    _ => {}
+                }
+            } else {
+                let h = area.height;
+                match key.code {
+                    KeyCode::Char('+' | '=') if view.is_zoomable() => view.zoom_step(1),
+                    KeyCode::Char('-' | '_') if view.is_zoomable() => view.zoom_step(-1),
+                    KeyCode::Char('0') if view.is_zoomable() => view.reset_zoom(),
+                    KeyCode::Left => {
+                        if view.is_zoomed() && view.can_pan_x(area, cell) {
+                            view.scroll_horizontal(-2, area, cell);
+                        } else {
+                            view.set_page(-1);
+                        }
+                    }
+                    KeyCode::Right => {
+                        if view.is_zoomed() && view.can_pan_x(area, cell) {
+                            view.scroll_horizontal(2, area, cell);
+                        } else {
+                            view.set_page(1);
+                        }
+                    }
+                    KeyCode::Up => view.scroll(-1, area, cell),
+                    KeyCode::Down => view.scroll(1, area, cell),
+                    KeyCode::PageUp => {
+                        if view.is_zoomable() && view.kind.is_paged() {
+                            view.set_page(-1);
+                        } else {
+                            view.scroll(-isize::try_from(h).unwrap_or(isize::MAX), area, cell);
+                        }
+                    }
+                    KeyCode::PageDown => {
+                        if view.is_zoomable() && view.kind.is_paged() {
+                            view.set_page(1);
+                        } else {
+                            view.scroll(isize::try_from(h).unwrap_or(isize::MAX), area, cell);
+                        }
+                    }
                     KeyCode::F(2) => self.save()?,
                     _ => {}
                 }
@@ -659,7 +789,6 @@ impl Editor {
             self.save()?;
             return Ok(false);
         }
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl {
             match key.code {
                 KeyCode::Char('s') => self.save()?,
@@ -748,6 +877,7 @@ impl Editor {
         if modified {
             d.dirty = true;
             d.colors.invalidate(from.min(d.area.cursor().0));
+            self.docs[self.active].mark_source_edited();
             self.status.clear();
         }
         Ok(())

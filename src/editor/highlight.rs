@@ -55,6 +55,12 @@ static THEME: LazyLock<Theme> = LazyLock::new(|| {
     theme
 });
 
+pub fn warm_up() {
+    let _ = &*SYNTAXES;
+    let _ = &*TOML;
+    let _ = &*THEME;
+}
+
 const BLOCK: usize = 64;
 #[derive(Default)]
 pub struct Colors {
@@ -86,6 +92,11 @@ impl Colors {
             return;
         }
         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        let ext = if ext.eq_ignore_ascii_case("docx") {
+            "md"
+        } else {
+            ext
+        };
         let set = if ext == "toml" { &*TOML } else { &*SYNTAXES };
         let Some(syntax) = set.find_syntax_by_extension(ext) else {
             return;

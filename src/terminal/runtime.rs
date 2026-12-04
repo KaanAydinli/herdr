@@ -462,6 +462,10 @@ impl TerminalRuntime {
         self.0.kitty_image_fingerprints(image_ids)
     }
 
+    pub(crate) fn set_kitty_png_forwarding(&self, enabled: bool) {
+        self.0.set_kitty_png_forwarding(enabled);
+    }
+
     pub fn keyboard_protocol(&self) -> crate::input::KeyboardProtocol {
         self.0.keyboard_protocol()
     }

@@ -98,8 +98,11 @@ impl Editor {
         let body = Rect::new(0, 2, r.width, r.height.saturating_sub(3));
         // Native image placements cannot be covered by text drawn over them.
         // Fit media into the visible part of the editor even on a narrow pane.
-        let overlay_tree =
-            narrow && !matches!(self.docs.get(self.active), Some(FileTab::Media { .. }));
+        let overlay_tree = narrow
+            && !self
+                .docs
+                .get(self.active)
+                .is_some_and(FileTab::has_native_bitmap);
         let editor = Rect {
             width: if overlay_tree {
                 r.width
@@ -293,6 +296,12 @@ impl Editor {
                 } else {
                     " Preview "
                 })
+            } else if tab.docx() {
+                Some(if preview.is_some() {
+                    " Edit "
+                } else {
+                    " Page view "
+                })
             } else if let Some(p) = preview.filter(|p| p.kind == Format::Pdf) {
                 Some(if p.text_mode {
                     " Page view "
@@ -306,7 +315,10 @@ impl Editor {
                 g.toggle_preview = label(f, x, bottom.y, r.width, title, base.bg(ACTIVE));
                 x = g.toggle_preview.right();
             }
-            if let Some(p) = preview.filter(|p| p.kind == Format::Pdf) {
+            if let Some(p) = preview.filter(|p| {
+                p.kind == Format::Pdf
+                    || (p.kind == Format::Docx && !p.text_mode && p.pages.is_some())
+            }) {
                 g.previous_page = label(f, x, bottom.y, r.width, " ‹ ", chrome);
                 x = g.previous_page.right();
                 let pages = p.pages.map_or_else(|| "…".into(), |n| n.to_string());
@@ -322,16 +334,26 @@ impl Editor {
                 g.next_page = label(f, x, bottom.y, r.width, " › ", chrome);
                 x = g.next_page.right();
             }
+            if let Some(p) = preview.filter(|p| p.is_zoomable()) {
+                g.zoom_out = label(f, x, bottom.y, r.width, " − ", chrome);
+                x = g.zoom_out.right();
+                g.zoom_reset = label(f, x, bottom.y, r.width, &format!("{}%", p.zoom), base);
+                x = g.zoom_reset.right();
+                g.zoom_in = label(f, x, bottom.y, r.width, " + ", chrome);
+                x = g.zoom_in.right();
+            }
         }
         let status = if !self.status.is_empty() {
             self.status.clone()
         } else if let Some(tab) = tab.filter(|t| t.preview().is_some()) {
+            let loading = tab.preview().is_some_and(preview::Preview::is_loading);
             format!(
-                " {}",
+                " {}{}",
                 tab.path()
                     .strip_prefix(&self.files.root)
                     .unwrap_or(tab.path())
-                    .display()
+                    .display(),
+                if loading { "   Loading…" } else { "" }
             )
         } else if let Some(d) = tab.and_then(FileTab::doc) {
             let pos = d.area.cursor();
@@ -564,7 +586,7 @@ impl Editor {
                     let title = if rename { " Rename " } else { " Delete " };
                     // Native bitmaps sit above terminal text. Keep file actions in
                     // the explorer so the open image can keep its placement.
-                    let bounds = if matches!(tab, Some(FileTab::Media { .. })) {
+                    let bounds = if tab.is_some_and(FileTab::has_native_bitmap) {
                         tree
                     } else {
                         r
@@ -673,6 +695,27 @@ impl Editor {
         let g = &self.geometry;
         let click = m.kind == MouseEventKind::Down(MouseButton::Left);
         let release = m.kind == MouseEventKind::Up(MouseButton::Left);
+        if let Some((prev_col, prev_row)) = self.panning_preview {
+            if m.kind == MouseEventKind::Drag(MouseButton::Left) {
+                let (cw, ch) = self.cell.pixel_size();
+                let dx =
+                    f64::from(i32::from(prev_col) - i32::from(m.column)) * f64::from(cw.max(4));
+                let dy = f64::from(i32::from(prev_row) - i32::from(m.row)) * f64::from(ch.max(8));
+                let area = g.editor;
+                let cell = self.cell;
+                if let Some(p) = self
+                    .docs
+                    .get_mut(self.active)
+                    .and_then(FileTab::preview_mut)
+                {
+                    p.pan_by(dx, dy, area, cell);
+                }
+                self.panning_preview = Some((m.column, m.row));
+            } else if release {
+                self.panning_preview = None;
+            }
+            return Ok(());
+        }
         if self.selecting_text && (release || m.kind == MouseEventKind::Drag(MouseButton::Left)) {
             self.select_text_at(pos, false);
             if release {
@@ -744,6 +787,26 @@ impl Editor {
             }
             return Ok(());
         }
+        if click
+            && (g.zoom_out.contains(pos) || g.zoom_reset.contains(pos) || g.zoom_in.contains(pos))
+        {
+            let zoom_out = g.zoom_out.contains(pos);
+            let zoom_in = g.zoom_in.contains(pos);
+            if let Some(p) = self
+                .docs
+                .get_mut(self.active)
+                .and_then(FileTab::preview_mut)
+            {
+                if zoom_out {
+                    p.zoom_step(-1);
+                } else if zoom_in {
+                    p.zoom_step(1);
+                } else {
+                    p.reset_zoom();
+                }
+            }
+            return Ok(());
+        }
         if click && g.save.contains(pos) {
             return self.save();
         }
@@ -778,7 +841,18 @@ impl Editor {
                 _ => {}
             }
         } else if g.editor.contains(pos) {
+            let area = g.editor;
+            let cell = self.cell;
             if click {
+                if self
+                    .docs
+                    .get(self.active)
+                    .and_then(FileTab::preview)
+                    .is_some_and(|p| p.can_pan(area, cell))
+                {
+                    self.panning_preview = Some((m.column, m.row));
+                    return Ok(());
+                }
                 self.selecting_text = self.select_text_at(pos, true);
                 return Ok(());
             }
@@ -787,9 +861,22 @@ impl Editor {
                 .get_mut(self.active)
                 .and_then(FileTab::preview_mut)
             {
+                if m.modifiers.contains(KeyModifiers::CONTROL) && p.is_zoomable() {
+                    match m.kind {
+                        MouseEventKind::ScrollUp => p.zoom_step(1),
+                        MouseEventKind::ScrollDown => p.zoom_step(-1),
+                        _ => {}
+                    }
+                    return Ok(());
+                }
+                let shift = m.modifiers.contains(KeyModifiers::SHIFT);
                 match m.kind {
-                    MouseEventKind::ScrollDown => p.scroll(3, g.editor.height),
-                    MouseEventKind::ScrollUp => p.scroll(-3, g.editor.height),
+                    MouseEventKind::ScrollDown if shift => p.scroll_horizontal(3, area, cell),
+                    MouseEventKind::ScrollUp if shift => p.scroll_horizontal(-3, area, cell),
+                    MouseEventKind::ScrollRight => p.scroll_horizontal(3, area, cell),
+                    MouseEventKind::ScrollLeft => p.scroll_horizontal(-3, area, cell),
+                    MouseEventKind::ScrollDown => p.scroll(3, area, cell),
+                    MouseEventKind::ScrollUp => p.scroll(-3, area, cell),
                     _ => {}
                 }
                 return Ok(());

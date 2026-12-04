@@ -592,6 +592,10 @@ impl PaneTerminal {
         self.ghostty.kitty_image_fingerprints(image_ids)
     }
 
+    pub(crate) fn set_kitty_png_forwarding(&self, enabled: bool) {
+        self.ghostty.set_kitty_png_forwarding(enabled);
+    }
+
     pub fn apply_host_terminal_theme(&self, theme: crate::terminal_theme::TerminalTheme) {
         self.ghostty.apply_host_terminal_theme(theme);
     }
@@ -2352,6 +2356,12 @@ impl GhosttyPaneTerminal {
             .ok()
             .and_then(|core| core.terminal.kitty_image_fingerprints(image_ids).ok())
             .unwrap_or_else(|| vec![None; image_ids.len()])
+    }
+
+    pub(crate) fn set_kitty_png_forwarding(&self, enabled: bool) {
+        if let Ok(mut core) = self.core.lock() {
+            let _ = core.terminal.set_kitty_png_forwarding(enabled);
+        }
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect, show_cursor: bool) {

@@ -773,7 +773,7 @@ pub(crate) fn collect_scene(
         .iter()
         .map(|placement| placement.asset.clone())
         .collect::<HashSet<_>>();
-    let offscreen = offscreen_assets(app, workspace_index, &public_panes, delivered, &desired);
+    let offscreen = offscreen_assets(app, delivered, &desired);
     let mut next = DeliveryCache {
         assets: delivered
             .assets
@@ -831,18 +831,14 @@ pub(crate) fn collect_scene(
     )
 }
 
-/// Delivered pane images that left the view but still exist in their terminal,
-/// bounded and ordered from most to least recently visible.
+/// Delivered pane images that left the view (including across tab or workspace
+/// switches) but still exist in their terminal, bounded and ordered from most to
+/// least recently visible.
 fn offscreen_assets(
     app: &crate::app::App,
-    workspace_index: Option<usize>,
-    public_panes: &HashMap<String, PaneId>,
     delivered: &DeliveryCache,
     visible: &HashSet<SurfaceGraphicsAssetKey>,
 ) -> Vec<SurfaceGraphicsAssetKey> {
-    let Some(workspace_index) = workspace_index else {
-        return Vec::new();
-    };
     fn pane_image(key: &SurfaceGraphicsAssetKey) -> Option<(&str, u32)> {
         match &key.source {
             SurfaceGraphicsSource::Terminal {
@@ -865,7 +861,7 @@ fn offscreen_assets(
         .iter()
         .map(|key| &key.source)
         .collect::<HashSet<_>>();
-    let mut candidates_by_pane = HashMap::<PaneId, Vec<&SurfaceGraphicsAssetKey>>::new();
+    let mut candidates_by_pane = HashMap::<(usize, PaneId), Vec<&SurfaceGraphicsAssetKey>>::new();
     let candidates = newly_hidden
         .into_iter()
         .chain(&delivered.offscreen)
@@ -874,14 +870,14 @@ fn offscreen_assets(
         })
         .filter_map(|key| {
             let (public_id, _) = pane_image(key)?;
-            let pane_id = *public_panes.get(public_id)?;
-            candidates_by_pane.entry(pane_id).or_default().push(key);
+            let target = app.parse_pane_id(public_id)?;
+            candidates_by_pane.entry(target).or_default().push(key);
             Some(key)
         })
         .collect::<Vec<_>>();
 
     let mut live = HashSet::new();
-    for (pane_id, keys) in candidates_by_pane {
+    for ((workspace_index, pane_id), keys) in candidates_by_pane {
         let Some(runtime) = app.state.runtime_for_pane_in_workspace(
             &app.terminal_runtimes,
             workspace_index,

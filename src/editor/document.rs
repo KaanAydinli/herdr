@@ -8,6 +8,12 @@ use ratatui_textarea::{CursorMove, TextArea};
 
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+pub fn is_docx(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+}
+
 /// Bound reads even when another process grows a file during the read.
 pub fn read_text(path: &Path) -> io::Result<String> {
     let meta = path.metadata()?;
@@ -27,6 +33,14 @@ pub fn read_text(path: &Path) -> io::Result<String> {
     String::from_utf8(bytes).map_err(io::Error::other)
 }
 
+fn read_document_text(path: &Path) -> io::Result<String> {
+    if is_docx(path) {
+        super::docx::extract_markdown(path)
+    } else {
+        read_text(path)
+    }
+}
+
 pub struct Document {
     pub path: PathBuf,
     pub colors: super::highlight::Colors,
@@ -42,12 +56,13 @@ pub struct Document {
 
 impl Document {
     pub fn open(path: PathBuf) -> io::Result<Self> {
-        let text = read_text(&path)?;
+        let text = read_document_text(&path)?;
         Ok(Self::new(path, text))
     }
 
     fn new(path: PathBuf, baseline: String) -> Self {
-        let crlf = baseline.contains("\r\n")
+        let crlf = !is_docx(&path)
+            && baseline.contains("\r\n")
             && baseline
                 .split_inclusive('\n')
                 .all(|line| !line.ends_with('\n') || line.ends_with("\r\n"));
@@ -93,7 +108,7 @@ impl Document {
     }
 
     pub fn refresh(&mut self) -> io::Result<()> {
-        match read_text(&self.path) {
+        match read_document_text(&self.path) {
             Ok(text) if text == self.baseline => self.external = false,
             Ok(text) if !self.dirty => self.reload(text),
             Ok(_) => self.external = true,
@@ -106,7 +121,7 @@ impl Document {
     }
 
     pub fn disk(&self) -> io::Result<Option<String>> {
-        match read_text(&self.path) {
+        match read_document_text(&self.path) {
             Ok(text) => Ok(Some(text)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -127,8 +142,13 @@ impl Document {
             .area
             .lines()
             .join(if self.crlf { "\r\n" } else { "\n" });
+        let payload = if is_docx(&self.path) {
+            super::docx::build_patched_docx(&self.path, &text)?
+        } else {
+            text.as_bytes().to_vec()
+        };
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        tmp.write_all(text.as_bytes())?;
+        tmp.write_all(&payload)?;
         if let Ok(meta) = self.path.metadata() {
             if meta.permissions().readonly() {
                 return Err(io::Error::other("File is read-only"));
@@ -143,6 +163,9 @@ impl Document {
             tmp.persist_noclobber(&self.path)?;
         } else {
             tmp.persist(&self.path)?;
+        }
+        if is_docx(&self.path) {
+            super::docx::invalidate_pdf_cache(&self.path);
         }
         self.baseline = text;
         self.dirty = false;

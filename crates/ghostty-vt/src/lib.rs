@@ -1128,8 +1128,7 @@ impl Terminal {
         native_source::set_forwarding(self.raw, enabled)
     }
 
-    #[cfg(test)]
-    fn set_kitty_png_forwarding(&mut self, enabled: bool) -> Result<(), Error> {
+    pub fn set_kitty_png_forwarding(&mut self, enabled: bool) -> Result<(), Error> {
         unsafe {
             ffi::ghostty_terminal_set(
                 self.raw,
