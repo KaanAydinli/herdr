@@ -150,6 +150,7 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    PaneAgentHandoff(PaneTarget) => "pane.agent_handoff", false, true;
 }
 
 #[cfg(test)]

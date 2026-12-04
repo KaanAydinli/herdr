@@ -281,6 +281,10 @@ pub enum ResponseResult {
         projection_revision: u64,
     },
     Ok {},
+    /// Result of `pane.agent_handoff`.
+    AgentHandoff {
+        handoff: super::agents::AgentHandoffInfo,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -3048,6 +3048,14 @@ impl HeadlessServer {
         }
         if matches!(
             &msg.request.method,
+            api::schema::Method::PaneAgentHandoff(_)
+        ) {
+            self.app
+                .handle_deferred_agent_handoff_request(msg.request, msg.respond_to);
+            return changed;
+        }
+        if matches!(
+            &msg.request.method,
             api::schema::Method::WorktreeCreate(_)
                 | api::schema::Method::WorktreeRemove(_)
                 | api::schema::Method::WorktreeList(_)

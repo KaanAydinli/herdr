@@ -40,6 +40,14 @@ pub(super) fn dispatch_client_shell_actions(
                     }
                 }
             }
+            shell::ClientShellAction::ClipboardWriteWithFeedback { bytes, feedback } => {
+                if crate::selection::write_osc52_bytes(&bytes) {
+                    if let Some(shell) = shell.as_deref_mut() {
+                        repaint |=
+                            shell.show_copy_feedback_message(std::time::Instant::now(), feedback);
+                    }
+                }
+            }
             shell::ClientShellAction::PrimarySelectionWrite(bytes) => {
                 crate::selection::write_primary_selection_bytes(&bytes);
             }

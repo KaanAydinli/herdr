@@ -244,6 +244,13 @@ pub(crate) fn classify_child_exit(_status: &portable_pty::ExitStatus) -> ChildEx
     ChildExitReason::Exited
 }
 
+/// Only Linux exposes another process's open files cheaply; elsewhere callers
+/// fall back to other evidence.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn process_open_file_paths(_pid: u32) -> Vec<std::path::PathBuf> {
+    Vec::new()
+}
+
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn launch_executable() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()

@@ -573,6 +573,31 @@ impl ClientShellState {
         }
         match pending.kind {
             PendingEndpointKind::Generic => {}
+            PendingEndpointKind::AgentHandoff => {
+                return match result {
+                    Ok(crate::api::schema::ResponseResult::AgentHandoff { handoff }) => {
+                        let size = if handoff.estimated_tokens < 1_000 {
+                            "under 1k tokens".to_owned()
+                        } else {
+                            format!("≈{}k tokens", handoff.estimated_tokens.div_ceil(1_000))
+                        };
+                        (
+                            false,
+                            vec![ClientShellAction::ClipboardWriteWithFeedback {
+                                bytes: handoff.prompt.into_bytes(),
+                                feedback: format!(
+                                    "handoff prompt copied ({size}): paste it into the new agent"
+                                ),
+                            }],
+                        )
+                    }
+                    Ok(_) => {
+                        self.set_endpoint_error("endpoint returned an unexpected handoff result");
+                        (true, Vec::new())
+                    }
+                    Err(_) => (true, Vec::new()),
+                };
+            }
             PendingEndpointKind::GitHistory { .. } => unreachable!("handled above"),
             PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {

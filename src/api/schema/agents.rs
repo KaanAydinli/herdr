@@ -206,6 +206,25 @@ cli_params! {
     }
 }
 
+/// A conversation prepared for another agent to continue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentHandoffInfo {
+    pub pane_id: String,
+    /// Agent label of the source session, such as `claude` or `agy`.
+    pub agent: String,
+    pub session_id: String,
+    /// Paste this into another agent; it points at the files below.
+    pub prompt: String,
+    pub directory: String,
+    /// Digest files the receiving agent reads in full, in order.
+    pub files: Vec<String>,
+    /// Readable full transcript, for details the digest leaves out.
+    pub transcript: String,
+    pub estimated_tokens: u64,
+    pub included_items: u64,
+    pub omitted_items: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentInfo {
     pub terminal_id: String,

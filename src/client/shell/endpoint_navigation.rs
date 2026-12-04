@@ -81,6 +81,26 @@ impl ClientShellState {
         true
     }
 
+    /// The pane of the agent row under `point`, when that agent belongs to the
+    /// active endpoint (requests from the row's menu go to the active endpoint).
+    pub(super) fn active_endpoint_agent_row_at(&self, point: (u16, u16)) -> Option<String> {
+        if let Some((_, pane_id)) = self
+            .hits
+            .agents
+            .iter()
+            .find(|(rect, _)| super::contains(*rect, point))
+        {
+            return Some(pane_id.clone());
+        }
+        self.hits
+            .endpoint_agents
+            .iter()
+            .find(|(rect, endpoint_id, _)| {
+                super::contains(*rect, point) && *endpoint_id == self.active_endpoint_id
+            })
+            .map(|(_, _, pane_id)| pane_id.clone())
+    }
+
     pub(super) fn handle_endpoint_agent_click(
         &mut self,
         point: (u16, u16),

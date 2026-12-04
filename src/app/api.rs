@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+mod agent_handoff;
 mod agent_view;
 mod agents;
 mod env;
@@ -1115,6 +1116,13 @@ impl App {
                     request.id,
                     "invalid_request",
                     "worktree.remove is handled asynchronously by the app runtime",
+                );
+            }
+            Method::PaneAgentHandoff(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "pane.agent_handoff is handled asynchronously by the app runtime",
                 );
             }
             Method::WorkspaceOpenCode(target) => {

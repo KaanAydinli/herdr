@@ -6398,6 +6398,22 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.agent_handoff",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6626,6 +6642,67 @@
     },
     "success_response": {
       "$defs": {
+        "AgentHandoffInfo": {
+          "description": "A conversation prepared for another agent to continue.",
+          "properties": {
+            "agent": {
+              "description": "Agent label of the source session, such as `claude` or `agy`.",
+              "type": "string"
+            },
+            "directory": {
+              "type": "string"
+            },
+            "estimated_tokens": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "files": {
+              "description": "Digest files the receiving agent reads in full, in order.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "included_items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "omitted_items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "prompt": {
+              "description": "Paste this into another agent; it points at the files below.",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "transcript": {
+              "description": "Readable full transcript, for details the digest leaves out.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "agent",
+            "session_id",
+            "prompt",
+            "directory",
+            "files",
+            "transcript",
+            "estimated_tokens",
+            "included_items",
+            "omitted_items"
+          ],
+          "type": "object"
+        },
         "AgentInfo": {
           "properties": {
             "agent": {
@@ -10583,6 +10660,23 @@
               },
               "required": [
                 "type"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Result of `pane.agent_handoff`.",
+              "properties": {
+                "handoff": {
+                  "$ref": "#/schemas/success_response/$defs/AgentHandoffInfo"
+                },
+                "type": {
+                  "const": "agent_handoff",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "handoff"
               ],
               "type": "object"
             }

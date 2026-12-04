@@ -66,6 +66,10 @@ Agent states are:
 
 Each client tracks which completions it has displayed. Viewing a completion in one client does not clear another client's Done badge. CLI/API statuses use the server's seen state, so they need not match a particular client's badge; both `idle` and `done` mean ready for input.
 
+### Agent handoff
+
+To continue a Claude Code or Antigravity CLI conversation in another agent, right-click the agent in the sidebar's agent list and choose **Copy handoff prompt**, then paste the prompt into the new agent. The server reads the session's transcript and writes a digest of about 32k tokens: your messages, the agent's replies and a one-line trace of its tool calls. Recent turns are kept verbatim, while older items are shortened or left out. A full readable transcript is written next to the digest. The prompt asks the new agent to read the digest, look up anything else in the transcript, and report where the work stands. The files live under `~/.local/state/herdr/handoffs/` on the machine that runs the agents, which keeps the 30 most recent handoffs. The entry appears only when the agent's Herdr integration has reported its session.
+
 ## Session
 
 A session is a persistent Herdr server namespace. The default `herdr` command attaches to the default session.

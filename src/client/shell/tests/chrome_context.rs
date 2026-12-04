@@ -545,3 +545,130 @@ fn tab_editor_requires_an_advertised_method_and_targets_the_clicked_tab() {
         }
     }
 }
+
+fn handoff_agent(agent: Option<&str>) -> ClientShellAgent {
+    ClientShellAgent {
+        pane_id: "pane_1".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: None,
+        display_agent: agent.map(str::to_owned),
+        agent: agent.map(str::to_owned),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: true,
+    }
+}
+
+#[test]
+fn right_clicking_an_agent_row_copies_a_handoff_prompt() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut initial = snapshot();
+    initial.agents = vec![handoff_agent(Some("claude"))];
+    state.set_snapshot(Box::new(initial));
+    state.set_endpoint_methods(Some(vec!["pane.agent_handoff".into()]));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("composed frame");
+    let (row, _) = state
+        .hits
+        .agents
+        .iter()
+        .find(|(_, pane_id)| pane_id == "pane_1")
+        .cloned()
+        .expect("agent row");
+
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: row.x + 1,
+        row: row.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+        panic!("right-click on an agent row should open its menu");
+    };
+    assert!(matches!(
+        &menu.target,
+        ClientContextMenuTarget::Agent { pane_id, can_handoff: true, .. } if pane_id == "pane_1"
+    ));
+    let index = menu
+        .items()
+        .iter()
+        .position(|item| item.action == ClientContextMenuAction::CopyHandoffPrompt)
+        .expect("handoff entry");
+
+    let mut input = ClientShellInput::default();
+    state.activate_context_menu_item(index, &mut input);
+    let [ClientShellAction::Endpoint { request, .. }] = &input.actions[..] else {
+        panic!("handoff should use the endpoint API");
+    };
+    assert!(matches!(
+        &request.method,
+        crate::api::schema::Method::PaneAgentHandoff(target) if target.pane_id == "pane_1"
+    ));
+
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Ok(crate::api::schema::ResponseResult::AgentHandoff {
+            handoff: crate::api::schema::AgentHandoffInfo {
+                pane_id: "pane_1".into(),
+                agent: "claude".into(),
+                session_id: "abc".into(),
+                prompt: "read /state/handoff.md".into(),
+                directory: "/state".into(),
+                files: vec!["/state/handoff.md".into()],
+                transcript: "/state/transcript.md".into(),
+                estimated_tokens: 27_400,
+                included_items: 10,
+                omitted_items: 2,
+            },
+        }),
+    );
+    assert!(matches!(
+        &actions[..],
+        [ClientShellAction::ClipboardWriteWithFeedback { bytes, feedback }]
+            if bytes == b"read /state/handoff.md" && feedback.contains("≈28k tokens")
+    ));
+}
+
+#[test]
+fn the_handoff_entry_needs_a_readable_agent_and_a_server_that_offers_it() {
+    for (agent, offered, expected) in [
+        (Some("claude"), true, true),
+        (Some("agy"), true, true),
+        (Some("agy"), false, false),
+        (Some("codex"), true, false),
+        (None, true, false),
+    ] {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        let mut initial = snapshot();
+        initial.agents = vec![handoff_agent(agent)];
+        state.set_snapshot(Box::new(initial));
+        let methods = if offered {
+            vec!["pane.agent_handoff".into()]
+        } else {
+            vec![]
+        };
+        state.set_endpoint_methods(Some(methods));
+        state.open_agent_context_menu("pane_1".into(), 0, 0);
+        let Some(ClientShellOverlay::ContextMenu(menu)) = &state.overlay else {
+            panic!("missing agent menu");
+        };
+        let actions = menu
+            .items()
+            .iter()
+            .map(|item| item.action)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions.contains(&ClientContextMenuAction::CopyHandoffPrompt),
+            expected,
+            "{agent:?} offered={offered}"
+        );
+        assert_eq!(actions[0], ClientContextMenuAction::FocusPane);
+    }
+}

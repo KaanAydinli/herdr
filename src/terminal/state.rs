@@ -1299,6 +1299,18 @@ impl TerminalState {
             })
     }
 
+    /// The agent session this terminal belongs to: source, agent label and session reference.
+    pub(crate) fn current_agent_session(
+        &self,
+    ) -> Option<(
+        String,
+        String,
+        crate::agent_resume::AgentSessionRefKind,
+        String,
+    )> {
+        self.current_session_identity_for_persistence()
+    }
+
     fn current_session_identity_for_persistence(
         &self,
     ) -> Option<(

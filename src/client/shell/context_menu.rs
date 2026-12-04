@@ -79,6 +79,17 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+            ClientContextMenuTarget::Agent { can_handoff, .. } => {
+                let mut items = vec![item("Focus", Action::FocusPane)];
+                if *can_handoff {
+                    items.push(item("Copy handoff prompt", Action::CopyHandoffPrompt));
+                }
+                items.extend([
+                    item("Rename pane", Action::RenamePane),
+                    item("Zoom", Action::Zoom),
+                ]);
+                items
+            }
         };
         if matches!(
             self.target,
@@ -183,6 +194,40 @@ impl ClientShellState {
         }));
     }
 
+    /// Opens the menu for a row of the sidebar's agent list. The handoff entry
+    /// appears only for agents whose transcripts Herdr can read, and only when
+    /// the server offers `pane.agent_handoff`.
+    pub(super) fn open_agent_context_menu(&mut self, pane_id: String, x: u16, y: u16) {
+        let Some(agent) = self.snapshot.as_deref().and_then(|snapshot| {
+            snapshot
+                .agents
+                .iter()
+                .find(|agent| agent.pane_id == pane_id)
+        }) else {
+            return;
+        };
+        let supported_agent = agent
+            .agent
+            .as_deref()
+            .is_some_and(|label| crate::agent_handoff::SourceAgent::from_label(label).is_some());
+        let server_offers_handoff = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .and_then(|endpoint| endpoint.methods.as_ref())
+            .is_some_and(|methods| methods.contains("pane.agent_handoff"));
+        self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
+            target: ClientContextMenuTarget::Agent {
+                workspace_id: agent.workspace_id.clone(),
+                pane_id,
+                can_handoff: supported_agent && server_offers_handoff,
+            },
+            x,
+            y,
+            highlighted: 0,
+        }));
+    }
+
     pub(super) fn move_context_menu_selection(&mut self, delta: isize) {
         let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.as_mut() else {
             return;
@@ -232,8 +277,44 @@ impl ClientShellState {
                 action,
                 outcome,
             ),
+            ClientContextMenuTarget::Agent {
+                pane_id,
+                workspace_id,
+                ..
+            } => self.activate_agent_context_action(pane_id, workspace_id, action, outcome),
         }
         outcome.repaint = true;
+    }
+
+    fn activate_agent_context_action(
+        &mut self,
+        pane_id: String,
+        workspace_id: String,
+        action: ClientContextMenuAction,
+        outcome: &mut ClientShellInput,
+    ) {
+        use crate::api::schema::{Method, PaneTarget};
+
+        match action {
+            ClientContextMenuAction::FocusPane => {
+                self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), outcome)
+            }
+            ClientContextMenuAction::CopyHandoffPrompt => {
+                self.push_endpoint_method_with_kind(
+                    Method::PaneAgentHandoff(PaneTarget { pane_id }),
+                    PendingEndpointKind::AgentHandoff,
+                    outcome,
+                );
+            }
+            _ => self.activate_pane_context_action(
+                pane_id,
+                workspace_id,
+                None,
+                false,
+                action,
+                outcome,
+            ),
+        }
     }
 
     fn activate_workspace_context_action(
