@@ -80,7 +80,7 @@ impl ClientContextMenuOverlay {
                 items
             }
             ClientContextMenuTarget::Agent { can_handoff, .. } => {
-                let mut items = vec![item("Focus", Action::FocusPane)];
+                let mut items = Vec::new();
                 if *can_handoff {
                     items.push(item("Copy handoff prompt", Action::CopyHandoffPrompt));
                 }
@@ -296,9 +296,6 @@ impl ClientShellState {
         use crate::api::schema::{Method, PaneTarget};
 
         match action {
-            ClientContextMenuAction::FocusPane => {
-                self.push_endpoint_method(Method::PaneFocus(PaneTarget { pane_id }), outcome)
-            }
             ClientContextMenuAction::CopyHandoffPrompt => {
                 self.push_endpoint_method_with_kind(
                     Method::PaneAgentHandoff(PaneTarget { pane_id }),

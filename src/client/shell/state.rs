@@ -541,7 +541,6 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
-    FocusPane,
     CopyHandoffPrompt,
 }
 

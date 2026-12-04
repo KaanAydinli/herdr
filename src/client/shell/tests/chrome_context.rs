@@ -669,6 +669,6 @@ fn the_handoff_entry_needs_a_readable_agent_and_a_server_that_offers_it() {
             expected,
             "{agent:?} offered={offered}"
         );
-        assert_eq!(actions[0], ClientContextMenuAction::FocusPane);
+        assert!(actions.contains(&ClientContextMenuAction::RenamePane));
     }
 }
