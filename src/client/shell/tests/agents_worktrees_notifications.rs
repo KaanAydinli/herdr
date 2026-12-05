@@ -1682,3 +1682,49 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
 }
+
+#[test]
+fn agent_rows_lead_with_tab_name_and_follow_with_workspace() {
+    use crate::ui::ResolvedTokenKind;
+
+    let config = ClientShellConfig::from_config(&Config::default());
+    let mut snapshot = snapshot();
+    snapshot.agents = vec![ClientShellAgent {
+        pane_id: "pane_1".into(),
+        workspace_id: "ws_1".into(),
+        tab_id: "tab_1".into(),
+        name: Some("claude".into()),
+        display_agent: None,
+        agent: Some("claude".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: AgentStatus::Idle,
+        state_change_seq: 1,
+        state_labels: Vec::new(),
+        tokens: Vec::new(),
+        focused: true,
+    }];
+    let first_row_names = |snapshot: &ClientShellSnapshot| {
+        super::agent_sidebar::agent_row(snapshot, "pane_1", &config, None)
+            .expect("agent row")
+            .rows[0]
+            .iter()
+            .filter_map(|token| match &token.kind {
+                ResolvedTokenKind::Workspace(text) => Some(format!("primary:{text}")),
+                ResolvedTokenKind::Tab(text) => Some(format!("secondary:{text}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // A single unrenamed tab has no label: the workspace keeps the primary slot.
+    assert_eq!(first_row_names(&snapshot), ["primary:client-shell"]);
+
+    snapshot.tabs[0].label = "review".into();
+    snapshot.tabs[0].custom_label = true;
+    assert_eq!(
+        first_row_names(&snapshot),
+        ["primary:review", "secondary:client-shell"]
+    );
+}

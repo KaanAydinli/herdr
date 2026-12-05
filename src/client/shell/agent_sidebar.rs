@@ -293,12 +293,19 @@ pub(super) fn agent_row(
         .agent
         .as_deref()
         .and_then(crate::detect::parse_agent_label);
+    // Fork choice (Kaan, 2026-12-06): agent rows lead with the tab name in the
+    // primary slot and show the workspace (worktree) name in the secondary slot.
+    // Without a tab label (single unrenamed tab) the workspace keeps the primary slot.
+    let (primary_label, secondary_label) = match tab_label {
+        Some(tab_label) => (tab_label, Some(workspace.label.as_str())),
+        None => (workspace.label.as_str(), None),
+    };
     let rows = crate::ui::sidebar_agent_rows(
         &config.agents,
         crate::ui::AgentTokenContext {
             machine,
-            workspace: &workspace.label,
-            tab: tab_label,
+            workspace: primary_label,
+            tab: secondary_label,
             pane: agent
                 .title
                 .as_deref()
