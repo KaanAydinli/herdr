@@ -42,7 +42,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) prompt_new_workspace_name: bool,
     pub(super) confirm_close: bool,
     pub(super) mouse_capture: bool,
-    /// The host window is borderless; draw its minimize and close buttons in the tab bar.
+    /// The host window is borderless; draw its window buttons in the tab bar.
     pub(super) window_controls: bool,
     pub(super) mouse_scroll_lines: usize,
     pub(super) right_click_passthrough_modifiers: Option<crossterm::event::KeyModifiers>,
@@ -115,7 +115,10 @@ pub(super) struct ShellHitMap {
     pub(super) tab_scroll_left: Rect,
     pub(super) tab_scroll_right: Rect,
     pub(super) window_minimize: Rect,
+    pub(super) window_maximize: Rect,
     pub(super) window_close: Rect,
+    /// Free tab bar space that moves the borderless host window when dragged.
+    pub(super) window_drag: Rect,
     pub(super) mobile_switch: Rect,
     pub(super) mobile_close: Rect,
     pub(super) mobile_targets: Vec<(Rect, ClientMobileTarget)>,

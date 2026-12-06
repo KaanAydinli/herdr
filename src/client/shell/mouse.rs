@@ -2160,6 +2160,12 @@ impl ClientShellState {
                     ));
                     return;
                 }
+                if super::contains(self.hits.window_maximize, point) {
+                    outcome.actions.push(ClientShellAction::HostWindow(
+                        crate::platform::HostWindowAction::ToggleMaximize,
+                    ));
+                    return;
+                }
                 if super::contains(self.hits.window_close, point) {
                     outcome.actions.push(ClientShellAction::HostWindow(
                         crate::platform::HostWindowAction::Close,
@@ -2250,6 +2256,13 @@ impl ClientShellState {
                     .flatten();
                 if let Some(tab_press) = tab_press {
                     self.tab_press = Some(tab_press);
+                    return;
+                }
+                // Every tab bar button was checked above; the rest is free space.
+                if super::contains(self.hits.window_drag, point) {
+                    outcome.actions.push(ClientShellAction::HostWindow(
+                        crate::platform::HostWindowAction::Move,
+                    ));
                     return;
                 }
                 if self.handle_endpoint_agent_click(point, outcome) {

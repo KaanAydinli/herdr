@@ -589,7 +589,10 @@ pub(crate) fn end_cli_output() {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HostWindowAction {
     Minimize,
+    ToggleMaximize,
     Close,
+    /// Start an interactive window move; the pressed button is still held.
+    Move,
 }
 
 #[cfg(not(target_os = "linux"))]

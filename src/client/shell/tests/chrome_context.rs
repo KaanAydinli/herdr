@@ -56,26 +56,56 @@ fn borderless_host_window_controls_sit_at_the_tab_bar_end_and_request_window_act
     state.compose(106, 20).expect("composed frame");
 
     let minimize = state.hits.window_minimize;
+    let maximize = state.hits.window_maximize;
     let close = state.hits.window_close;
     assert_eq!((close.y, close.right()), (0, 106));
-    assert_eq!(minimize.right(), close.x);
-    assert!(state.hits.new_tab.right() < minimize.x);
+    assert_eq!(minimize.right(), maximize.x);
+    assert_eq!(maximize.right(), close.x);
+    let new_tab = state.hits.new_tab;
+    assert!(new_tab.right() < minimize.x);
 
-    for (button, expected) in [
-        (minimize, crate::platform::HostWindowAction::Minimize),
-        (close, crate::platform::HostWindowAction::Close),
+    // Free tab bar space between the new-tab button and the window buttons drags the window.
+    let free = (new_tab.right() + 1, new_tab.y);
+    let tab = state.hits.tabs[0].0;
+    for (column, row, expected) in [
+        (
+            minimize.x + 1,
+            minimize.y,
+            crate::platform::HostWindowAction::Minimize,
+        ),
+        (
+            maximize.x + 1,
+            maximize.y,
+            crate::platform::HostWindowAction::ToggleMaximize,
+        ),
+        (
+            close.x + 1,
+            close.y,
+            crate::platform::HostWindowAction::Close,
+        ),
+        (free.0, free.1, crate::platform::HostWindowAction::Move),
     ] {
         let outcome =
             state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
-                column: button.x + 1,
-                row: button.y,
+                column,
+                row,
                 modifiers: KeyModifiers::empty(),
             })]);
         assert!(
             matches!(&outcome.actions[..], [ClientShellAction::HostWindow(action)] if *action == expected)
         );
     }
+    // A tab press stays a tab press, not a window move.
+    let outcome =
+        state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: tab.x + 1,
+            row: tab.y,
+            modifiers: KeyModifiers::empty(),
+        })]);
+    assert!(outcome.actions.is_empty());
+    assert!(state.tab_press.is_some());
 
     let mut config = ClientShellConfig::from_config(&Config::default());
     config.window_controls = false;
@@ -84,6 +114,7 @@ fn borderless_host_window_controls_sit_at_the_tab_bar_end_and_request_window_act
     state.set_pane_surface(surface());
     state.compose(106, 20).expect("composed frame");
     assert!(state.hits.window_close.is_empty());
+    assert!(state.hits.window_drag.is_empty());
 }
 
 #[test]

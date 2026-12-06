@@ -226,15 +226,16 @@ pub(crate) fn render_tab_bar(
 
 const WINDOW_BUTTON_WIDTH: u16 = 3;
 
-/// Draws the borderless host window's minimize and close buttons at the right
-/// end of the tab bar and returns the area left for tabs and status.
+/// Draws the borderless host window's minimize, maximize and close buttons at
+/// the right end of the tab bar and returns the area left for tabs and status.
+/// The whole bar is the window's drag handle wherever no tab or button sits.
 fn render_window_controls(
     buffer: &mut Buffer,
     area: Rect,
     config: &ClientShellConfig,
     hits: &mut ShellHitMap,
 ) -> Rect {
-    let width = WINDOW_BUTTON_WIDTH * 2;
+    let width = WINDOW_BUTTON_WIDTH * 3;
     if !config.window_controls
         || !config.mouse_capture
         || area.y != 0
@@ -244,25 +245,24 @@ fn render_window_controls(
     }
     let palette = &config.palette;
     let x = area.right() - width;
-    hits.window_minimize = Rect::new(x, area.y, WINDOW_BUTTON_WIDTH, 1);
-    hits.window_close = Rect::new(x + WINDOW_BUTTON_WIDTH, area.y, WINDOW_BUTTON_WIDTH, 1);
+    hits.window_drag = area;
     let style = Style::default().fg(palette.overlay1).bg(palette.panel_bg);
-    put_text(
-        buffer,
-        hits.window_minimize.x,
-        area.y,
-        WINDOW_BUTTON_WIDTH,
-        " ─ ",
-        style,
-    );
-    put_text(
-        buffer,
-        hits.window_close.x,
-        area.y,
-        WINDOW_BUTTON_WIDTH,
-        " ✕ ",
-        style,
-    );
+    for (index, (rect, label)) in [
+        (&mut hits.window_minimize, " ─ "),
+        (&mut hits.window_maximize, " □ "),
+        (&mut hits.window_close, " ✕ "),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *rect = Rect::new(
+            x + WINDOW_BUTTON_WIDTH * index as u16,
+            area.y,
+            WINDOW_BUTTON_WIDTH,
+            1,
+        );
+        put_text(buffer, rect.x, area.y, WINDOW_BUTTON_WIDTH, label, style);
+    }
     Rect {
         width: area.width - width - 1,
         ..area

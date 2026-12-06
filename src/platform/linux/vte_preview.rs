@@ -33,6 +33,8 @@ pub(crate) fn request_host_window(action: crate::platform::HostWindowAction) {
     }
     let value = match action {
         crate::platform::HostWindowAction::Minimize => "minimize",
+        crate::platform::HostWindowAction::ToggleMaximize => "maximize",
+        crate::platform::HostWindowAction::Move => "move",
         crate::platform::HostWindowAction::Close => "close",
     };
     let mut stdout = io::stdout();
