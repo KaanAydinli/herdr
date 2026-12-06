@@ -249,7 +249,7 @@ fn render_window_controls(
     let style = Style::default().fg(palette.overlay1).bg(palette.panel_bg);
     for (index, (rect, label)) in [
         (&mut hits.window_minimize, " ─ "),
-        (&mut hits.window_maximize, " □ "),
+        (&mut hits.window_maximize, " ◻ "),
         (&mut hits.window_close, " ✕ "),
     ]
     .into_iter()
