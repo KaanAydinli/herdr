@@ -42,6 +42,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) prompt_new_workspace_name: bool,
     pub(super) confirm_close: bool,
     pub(super) mouse_capture: bool,
+    /// The host window is borderless; draw its minimize and close buttons in the tab bar.
+    pub(super) window_controls: bool,
     pub(super) mouse_scroll_lines: usize,
     pub(super) right_click_passthrough_modifiers: Option<crossterm::event::KeyModifiers>,
     pub(super) redraw_on_focus_gained: bool,
@@ -112,6 +114,8 @@ pub(super) struct ShellHitMap {
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
     pub(super) tab_scroll_right: Rect,
+    pub(super) window_minimize: Rect,
+    pub(super) window_close: Rect,
     pub(super) mobile_switch: Rect,
     pub(super) mobile_close: Rect,
     pub(super) mobile_targets: Vec<(Rect, ClientMobileTarget)>,
@@ -267,6 +271,7 @@ pub(crate) enum ClientShellAction {
         target: Option<ClientEndpointFocusTarget>,
     },
     ReplayMouse(Vec<crossterm::event::MouseEvent>),
+    HostWindow(crate::platform::HostWindowAction),
     Keybind(crate::input::KeybindAction),
 }
 

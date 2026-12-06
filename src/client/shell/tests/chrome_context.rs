@@ -47,6 +47,46 @@ fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
 }
 
 #[test]
+fn borderless_host_window_controls_sit_at_the_tab_bar_end_and_request_window_actions() {
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.window_controls = true;
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("composed frame");
+
+    let minimize = state.hits.window_minimize;
+    let close = state.hits.window_close;
+    assert_eq!((close.y, close.right()), (0, 106));
+    assert_eq!(minimize.right(), close.x);
+    assert!(state.hits.new_tab.right() < minimize.x);
+
+    for (button, expected) in [
+        (minimize, crate::platform::HostWindowAction::Minimize),
+        (close, crate::platform::HostWindowAction::Close),
+    ] {
+        let outcome =
+            state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: button.x + 1,
+                row: button.y,
+                modifiers: KeyModifiers::empty(),
+            })]);
+        assert!(
+            matches!(&outcome.actions[..], [ClientShellAction::HostWindow(action)] if *action == expected)
+        );
+    }
+
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.window_controls = false;
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 20).expect("composed frame");
+    assert!(state.hits.window_close.is_empty());
+}
+
+#[test]
 fn focused_last_overflow_tab_shows_its_full_label() {
     let mut projected = snapshot();
     let labels = [

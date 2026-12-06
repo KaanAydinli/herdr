@@ -71,6 +71,9 @@ pub(super) fn dispatch_client_shell_actions(
                 }
             }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
+            shell::ClientShellAction::HostWindow(action) => {
+                crate::platform::request_host_window(action);
+            }
             shell::ClientShellAction::Keybind(action) => {
                 debug!(
                     ?action,

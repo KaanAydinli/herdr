@@ -2154,6 +2154,18 @@ impl ClientShellState {
                     );
                     return;
                 }
+                if super::contains(self.hits.window_minimize, point) {
+                    outcome.actions.push(ClientShellAction::HostWindow(
+                        crate::platform::HostWindowAction::Minimize,
+                    ));
+                    return;
+                }
+                if super::contains(self.hits.window_close, point) {
+                    outcome.actions.push(ClientShellAction::HostWindow(
+                        crate::platform::HostWindowAction::Close,
+                    ));
+                    return;
+                }
                 if super::contains(self.hits.new_tab, point) {
                     self.record_binding(
                         crate::input::KeybindMatch::Action(crate::input::KeybindAction::NewTab),

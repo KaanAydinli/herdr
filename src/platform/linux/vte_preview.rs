@@ -9,10 +9,38 @@ use crate::kitty_graphics::vte::{composite, Layer};
 pub(crate) const CLEAR: &[u8] = b"\x1b]666;vte.ext.herdr.preview\x1b\\";
 
 pub(crate) fn enabled() -> bool {
-    std::env::var_os("HERDR_VTE_PREVIEW").as_deref() == Some("1".as_ref())
+    opted_in("HERDR_VTE_PREVIEW")
+}
+
+// The host only sees these sequences when Herdr writes straight to its VTE, so
+// any multiplexer, ssh session or Herdr pane in between disables the transport.
+fn opted_in(var: &str) -> bool {
+    std::env::var_os(var).as_deref() == Some("1".as_ref())
         && ["TMUX", "STY", "SSH_TTY", "HERDR_PANE_ID"]
             .iter()
             .all(|k| std::env::var_os(k).is_none())
+}
+
+/// The host window is borderless and expects Herdr to draw its window controls.
+pub(crate) fn host_window_controls() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| opted_in("HERDR_VTE_WINDOW_CONTROLS"))
+}
+
+pub(crate) fn request_host_window(action: crate::platform::HostWindowAction) {
+    if !host_window_controls() {
+        return;
+    }
+    let value = match action {
+        crate::platform::HostWindowAction::Minimize => "minimize",
+        crate::platform::HostWindowAction::Close => "close",
+    };
+    let mut stdout = io::stdout();
+    if let Err(err) =
+        write!(stdout, "\x1b]666;vte.ext.herdr.window={value}\x1b\\").and_then(|()| stdout.flush())
+    {
+        tracing::warn!(err = %err, ?action, "failed to send host window request");
+    }
 }
 
 // The widget updates this four-byte record on font or display scale changes.

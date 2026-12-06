@@ -30,6 +30,7 @@ mod config_file_tests;
 mod shutdown;
 pub(crate) mod vte_preview;
 pub(crate) use shutdown::monitor_host_shutdown;
+pub(crate) use vte_preview::{host_window_controls, request_host_window};
 mod power;
 pub(crate) use power::monitor_host_power;
 

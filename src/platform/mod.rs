@@ -584,6 +584,22 @@ pub(crate) fn begin_cli_output() {}
 #[cfg(not(unix))]
 pub(crate) fn end_cli_output() {}
 
+/// A window action that an opted-in host terminal app performs for the client,
+/// so a borderless host window keeps its controls inside Herdr's own chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostWindowAction {
+    Minimize,
+    Close,
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn host_window_controls() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn request_host_window(_action: HostWindowAction) {}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
