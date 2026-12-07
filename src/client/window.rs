@@ -5,6 +5,10 @@
 //! would send, geometry comes from the window, and output goes to the
 //! installed [`crate::gui_host::Host`].
 
+// Only the herdrapp window drives this client; server-only builds leave out
+// the gui feature.
+#![cfg_attr(not(feature = "gui"), allow(dead_code))]
+
 use super::*;
 
 /// Input from the window to the client loop.

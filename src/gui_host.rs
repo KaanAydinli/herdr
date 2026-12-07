@@ -7,9 +7,9 @@
 //! keyboard modes, clipboard, window requests, color queries) reaches the
 //! window's small sequence interpreter instead of a terminal.
 
-// Only the Linux herdrapp window installs a host; elsewhere these items stay
-// unused, while the client keeps one code path for every platform.
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// Only the Linux herdrapp window (gui feature) installs a host; elsewhere these
+// items stay unused, while the client keeps one code path for every platform.
+#![cfg_attr(not(all(target_os = "linux", feature = "gui")), allow(dead_code))]
 
 use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};

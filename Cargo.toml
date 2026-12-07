@@ -69,6 +69,12 @@ portable-pty = { path = "vendor/portable-pty" }
 # Rename explorer entries atomically without replacing another agent's file.
 rustix = { version = "1", features = ["fs"] }
 
+[features]
+default = ["gui"]
+# herdrapp's native window. Off for server-only builds: its GPU stack needs a
+# newer glibc than some hosts have.
+gui = ["dep:winit", "dep:wgpu", "dep:swash", "dep:bytemuck", "dep:pollster"]
+
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"
 
@@ -77,11 +83,11 @@ signal-hook = "0.3"
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # herdrapp: the native GUI frontend (window, GPU cell renderer, font rasterizer).
-winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle", "x11", "rwh_06"] }
-wgpu = { version = "25", default-features = false, features = ["vulkan", "gles", "wgsl"] }
-swash = "0.2"
-bytemuck = { version = "1", features = ["derive"] }
-pollster = "0.4"
+winit = { version = "0.30", default-features = false, optional = true, features = ["wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle", "x11", "rwh_06"] }
+wgpu = { version = "25", default-features = false, optional = true, features = ["vulkan", "gles", "wgsl"] }
+swash = { version = "0.2", optional = true }
+bytemuck = { version = "1", features = ["derive"], optional = true }
+pollster = { version = "0.4", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # UTF-16 SDDL input for interprocess security descriptors.

@@ -820,6 +820,8 @@ impl TerminalGuard {
     /// The herdrapp window as host: it speaks the kitty keyboard protocol and
     /// reports grid mouse coordinates, so no capability probe is needed.
     #[cfg(target_os = "linux")]
+    // Unused in server-only builds, which leave out the gui feature.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub(super) fn for_window() -> Self {
         Self {
             host_escape_disambiguation_active: true,

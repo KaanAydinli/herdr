@@ -64,6 +64,8 @@ pub use terminal_sessions::{run_terminal_session_control, run_terminal_session_o
 #[cfg(target_os = "linux")]
 use window::window_input_loop;
 #[cfg(target_os = "linux")]
+// Only the herdrapp window launches this; server-only builds leave out the gui feature.
+#[cfg_attr(not(feature = "gui"), allow(unused_imports))]
 pub(crate) use window::{run_window_client, WindowInput, WindowLaunch};
 
 #[cfg(not(windows))]

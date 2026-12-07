@@ -26,7 +26,7 @@ mod detect;
 mod editor;
 mod events;
 mod git_history;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "gui"))]
 mod gui;
 mod gui_host;
 use ghostty_vt as ghostty;
@@ -526,7 +526,7 @@ fn main() -> io::Result<()> {
     if raw_args.get(1).is_some_and(|arg| arg == editor::ENTRY) && raw_args.len() == 2 {
         return editor::run();
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "gui"))]
     if gui::invoked(&raw_args) {
         return gui::run();
     }
