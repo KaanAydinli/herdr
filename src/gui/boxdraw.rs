@@ -224,7 +224,7 @@ struct Strokes {
 
 impl Strokes {
     fn new(metrics: &CellMetrics) -> Self {
-        let light = ((metrics.width as f32 * 0.11).round() as i32).max(1);
+        let light = ((metrics.pitch_x * 0.11).round() as i32).max(1);
         Self {
             light,
             heavy: light * 2,
@@ -567,6 +567,8 @@ mod tests {
         CellMetrics {
             width: 14,
             height: 31,
+            pitch_x: 14.0,
+            pitch_y: 31.0,
             ascent: 24,
             underline_offset: 27,
             stroke: 2,

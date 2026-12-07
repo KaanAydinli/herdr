@@ -127,13 +127,53 @@ pub(crate) struct Raster {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CellMetrics {
+    /// Raster box for one cell: the pitch rounded up.
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// Exact cell pitch in device pixels. VTE measures cells in logical pixels
+    /// and the display scale may be fractional, so a cell can be 13.5 px wide.
+    pub(crate) pitch_x: f32,
+    pub(crate) pitch_y: f32,
     /// Baseline offset from the cell top.
     pub(crate) ascent: u32,
     pub(crate) underline_offset: u32,
     pub(crate) stroke: u32,
     pub(crate) pixel_size: f32,
+}
+
+impl CellMetrics {
+    /// Left edge of column `col`; columns tile the window without gaps.
+    pub(crate) fn x(&self, col: usize) -> f32 {
+        (col as f32 * self.pitch_x).floor()
+    }
+
+    pub(crate) fn y(&self, row: usize) -> f32 {
+        (row as f32 * self.pitch_y).floor()
+    }
+
+    /// The column whose pixel span contains device pixel `px`.
+    pub(crate) fn col_at(&self, px: f64) -> usize {
+        let pixel = px.max(0.0).floor();
+        ((pixel + 1.0) / f64::from(self.pitch_x)).ceil().max(1.0) as usize - 1
+    }
+
+    pub(crate) fn row_at(&self, px: f64) -> usize {
+        let pixel = px.max(0.0).floor();
+        ((pixel + 1.0) / f64::from(self.pitch_y)).ceil().max(1.0) as usize - 1
+    }
+
+    /// Whole cells that fit in `pixels`.
+    pub(crate) fn fit(pixels: u32, pitch: f32) -> u32 {
+        ((pixels as f32 + 0.001) / pitch).floor().max(1.0) as u32
+    }
+
+    /// The integer cell size reported to Herdr (pane pixel sizes, images).
+    pub(crate) fn reported(&self) -> (u32, u32) {
+        (
+            self.pitch_x.round().max(1.0) as u32,
+            self.pitch_y.round().max(1.0) as u32,
+        )
+    }
 }
 
 pub(crate) struct Fonts {
@@ -147,7 +187,8 @@ pub(crate) struct Fonts {
 }
 
 impl Fonts {
-    pub(crate) fn new(family: &str, pixel_size: f32) -> Option<Self> {
+    /// `logical_size` is the font size in logical pixels; `scale` the display scale.
+    pub(crate) fn new(family: &str, logical_size: f32, scale: f32) -> Option<Self> {
         let regular_path = fc_match(&Style::Regular.fc_pattern(family))?;
         let load_style = |style: Style| -> Option<Face> {
             let (path, index) = fc_match(&style.fc_pattern(family)).unwrap_or(regular_path.clone());
@@ -168,7 +209,7 @@ impl Fonts {
         ];
         let fallback_list = fc_sort(family);
         let fallback = fallback_list.iter().map(|_| None).collect();
-        let metrics = Self::measure(&primary[0], pixel_size);
+        let metrics = Self::measure(&primary[0], logical_size, scale);
         Some(Self {
             primary,
             fallback_list,
@@ -179,27 +220,39 @@ impl Fonts {
         })
     }
 
-    /// Cell size the way VTE derives it from Pango: the rounded advance, and the
-    /// rounded ascent plus the rounded descent.
-    fn measure(face: &Face, pixel_size: f32) -> CellMetrics {
+    /// Cell size the way VTE derives it from Pango, in logical pixels: the
+    /// rounded advance, and the ascent plus the descent, each rounded up. The
+    /// device-pixel pitch is that times the display scale, so the grid has the
+    /// same columns and rows as a VTE window of the same size.
+    fn measure(face: &Face, logical_size: f32, scale: f32) -> CellMetrics {
         let font = face.font();
         let coords = face.coords();
-        let metrics = font.metrics(&coords).scale(pixel_size);
-        let glyph_metrics = font.glyph_metrics(&coords).scale(pixel_size);
+        let logical = font.metrics(&coords).scale(logical_size);
+        let glyph_metrics = font.glyph_metrics(&coords).scale(logical_size);
         let advance = ['0', 'M', 'W', 'm']
             .iter()
             .map(|&ch| glyph_metrics.advance_width(font.charmap().map(ch)))
             .fold(0.0f32, f32::max);
-        let width = advance.round().max(1.0) as u32;
-        let ascent = metrics.ascent.round().max(1.0) as u32;
-        let descent = metrics.descent.round().max(0.0) as u32;
-        let height = (ascent + descent).max(2);
-        let stroke = (metrics.stroke_size.round() as u32).max(1);
-        let underline_offset = ((metrics.ascent - metrics.underline_offset).round() as u32)
-            .clamp(1, height.saturating_sub(stroke));
+        let cell_width = advance.round().max(1.0);
+        // FreeType's hinted metrics round ascent and descent outward.
+        let ascent = logical.ascent.ceil().max(1.0);
+        let descent = logical.descent.ceil().max(0.0);
+        let cell_height = (ascent + descent).max(2.0);
+        let pixel_size = logical_size * scale;
+        let device = font.metrics(&coords).scale(pixel_size);
+        let pitch_x = cell_width * scale;
+        let pitch_y = cell_height * scale;
+        let width = pitch_x.ceil() as u32;
+        let height = pitch_y.ceil() as u32;
+        let ascent = (ascent * scale).round() as u32;
+        let stroke = (device.stroke_size.round() as u32).max(1);
+        let underline_offset = ((ascent as f32 - device.underline_offset).round() as u32)
+            .clamp(1, (pitch_y.floor() as u32).saturating_sub(stroke));
         CellMetrics {
             width,
             height,
+            pitch_x,
+            pitch_y,
             ascent,
             underline_offset,
             stroke,
@@ -422,5 +475,34 @@ fn merge(base: Raster, top: Raster) -> Raster {
         height,
         rgba,
         color: base.color || top.color,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CellMetrics;
+
+    #[test]
+    fn fractional_cells_tile_the_window_like_vte() {
+        // VTE's 9x21 logical cell at 1.5x display scale.
+        let metrics = CellMetrics {
+            width: 14,
+            height: 32,
+            pitch_x: 13.5,
+            pitch_y: 31.5,
+            ascent: 24,
+            underline_offset: 27,
+            stroke: 2,
+            pixel_size: 24.2,
+        };
+        assert_eq!(CellMetrics::fit(2880, metrics.pitch_x), 213);
+        assert_eq!(CellMetrics::fit(1758, metrics.pitch_y), 55);
+        assert_eq!(metrics.reported(), (14, 32));
+        for col in 0..213 {
+            let left = metrics.x(col) as f64;
+            let right = metrics.x(col + 1) as f64;
+            assert_eq!(metrics.col_at(left), col, "left edge of {col}");
+            assert_eq!(metrics.col_at(right - 1.0), col, "right edge of {col}");
+        }
     }
 }

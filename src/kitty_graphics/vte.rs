@@ -169,6 +169,29 @@ fn crop_rgba(img: &RgbaImage, s: Bounds) -> Option<RgbaImage> {
     RgbaImage::from_raw(s.w, s.h, out)
 }
 
+/// The scene as decoded sources with rectangles, for a host that scales on
+/// the GPU (herdrapp) instead of receiving one composited bitmap.
+pub(crate) fn host_layers(layers: &[Layer]) -> Option<Vec<crate::gui_host::PreviewLayer>> {
+    let mut ordered: Vec<&Layer> = layers.iter().collect();
+    ordered.sort_by_key(|layer| layer.z);
+    ordered
+        .into_iter()
+        .map(|layer| {
+            let image = layer.decode_cached()?;
+            let s = layer.source;
+            if s.x.checked_add(s.w)? > image.width() || s.y.checked_add(s.h)? > image.height() {
+                return None;
+            }
+            let d = layer.dest;
+            Some(crate::gui_host::PreviewLayer {
+                image,
+                source: [s.x, s.y, s.w, s.h],
+                dest: [d.x, d.y, d.w, d.h],
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn composite(layers: &[Layer]) -> Option<(u32, u32, RgbaImage)> {
     let x = layers.iter().map(|l| l.dest.x).min()?;
     let y = layers.iter().map(|l| l.dest.y).min()?;

@@ -96,9 +96,37 @@ impl Packer {
     }
 }
 
+struct ImageTexture {
+    /// Keeps the source alive so its address cannot be reused as a key.
+    _source: Arc<image::RgbaImage>,
+    bind: wgpu::BindGroup,
+    last_used: u64,
+}
+
+/// Mip levels for GPU downscaling, each a box-filtered half of the previous.
+fn mip_chain(image: &image::RgbaImage) -> Vec<image::RgbaImage> {
+    let mut levels = Vec::new();
+    let (mut width, mut height) = image.dimensions();
+    let mut current = image.clone();
+    while width > 1 || height > 1 {
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+        current = image::imageops::resize(
+            &current,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        );
+        levels.push(current.clone());
+    }
+    levels
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum GlyphKey {
     Char(char, u8),
+    /// Geometry glyphs are drawn for the exact pixel span of their cells.
+    Box(char, u16, u16),
     Text(String, u8),
 }
 
@@ -112,11 +140,34 @@ struct Glyphs {
 }
 
 impl Glyphs {
-    fn entry(&mut self, text: &str, style: Style, cells: u32) -> Option<AtlasEntry> {
+    /// `span` is the cells' exact pixel size, used by geometry glyphs.
+    fn entry(
+        &mut self,
+        text: &str,
+        style: Style,
+        cells: u32,
+        span: (u32, u32),
+    ) -> Option<AtlasEntry> {
         let tag = (style as u8) | ((cells.min(2) as u8) << 2);
         let mut chars = text.chars();
         let first = chars.next()?;
-        let key = if chars.next().is_none() {
+        let single = chars.next().is_none();
+        if single && boxdraw::is_procedural(first) {
+            let key = GlyphKey::Box(first, span.0 as u16, span.1 as u16);
+            if let Some(entry) = self.cache.get(&key) {
+                return *entry;
+            }
+            let mut metrics = self.fonts.metrics;
+            if !matches!(first, boxdraw::ICON_COMPUTER | boxdraw::ICON_CLOUD) {
+                metrics.width = (span.0 / cells.max(1)).max(1);
+            }
+            metrics.height = span.1.max(1);
+            let raster = boxdraw::rasterize(first, &metrics, cells);
+            let entry = raster.and_then(|raster| self.place(raster));
+            self.cache.insert(key, entry);
+            return entry;
+        }
+        let key = if single {
             GlyphKey::Char(first, tag)
         } else {
             GlyphKey::Text(text.to_owned(), tag)
@@ -124,11 +175,7 @@ impl Glyphs {
         if let Some(entry) = self.cache.get(&key) {
             return *entry;
         }
-        let raster = if boxdraw::is_procedural(first) && text.chars().count() == 1 {
-            boxdraw::rasterize(first, &self.fonts.metrics, cells)
-        } else {
-            self.fonts.rasterize(text, style, cells)
-        };
+        let raster = self.fonts.rasterize(text, style, cells);
         let entry = raster.and_then(|raster| self.place(raster));
         self.cache.insert(key, entry);
         entry
@@ -277,7 +324,6 @@ pub(crate) struct Renderer {
     background_pixels: Vec<u8>,
     image_layout: wgpu::BindGroupLayout,
     nearest: wgpu::Sampler,
-    linear: wgpu::Sampler,
     atlas: wgpu::Texture,
     atlas_bind: wgpu::BindGroup,
     glyphs: Glyphs,
@@ -287,7 +333,12 @@ pub(crate) struct Renderer {
     quad_count: u32,
     cursor_buffer: wgpu::Buffer,
     cursor_count: u32,
-    preview: Option<(wgpu::BindGroup, wgpu::Buffer)>,
+    /// Uploaded image sources, keyed by the client's decoded `Arc`.
+    images: HashMap<usize, ImageTexture>,
+    /// One draw per preview layer: texture key and quad.
+    preview: Vec<(usize, wgpu::Buffer)>,
+    image_pipeline: wgpu::RenderPipeline,
+    mip_sampler: wgpu::Sampler,
     built_generation: u64,
     built_preview: u64,
     grid: (u16, u16),
@@ -485,6 +536,40 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
+        let image_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("images"),
+            layout: Some(&quad_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_quad"),
+                compilation_options: Default::default(),
+                buffers: &[quad_layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_image"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        // Trilinear + anisotropic: clean downscaling of pages and photos.
+        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mipmapped"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
         let nearest = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nearest"),
             mag_filter: wgpu::FilterMode::Nearest,
@@ -543,7 +628,6 @@ impl Renderer {
             background_pixels: Vec::new(),
             image_layout,
             nearest,
-            linear,
             atlas,
             atlas_bind,
             glyphs: Glyphs {
@@ -559,7 +643,10 @@ impl Renderer {
             quad_count: 0,
             cursor_buffer,
             cursor_count: 0,
-            preview: None,
+            images: HashMap::new(),
+            preview: Vec::new(),
+            image_pipeline,
+            mip_sampler,
             built_generation: 0,
             built_preview: 0,
             grid: (0, 0),
@@ -684,7 +771,6 @@ impl Renderer {
 
     fn rebuild(&mut self, screen: &Screen) {
         let metrics = self.glyphs.fonts.metrics;
-        let (cw, ch) = (metrics.width as f32, metrics.height as f32);
         let (cols, rows) = (screen.width, screen.height);
         let size = (u32::from(cols).max(1), u32::from(rows).max(1));
         if size != self.background_size {
@@ -716,13 +802,20 @@ impl Renderer {
             if cell.skip {
                 continue;
             }
-            let x = col as f32 * cw;
-            let y = row as f32 * ch;
+            let x = metrics.x(col);
+            let y = metrics.y(row);
             let wide = cells.get(index + 1).is_some_and(|next| next.skip) && col + 1 < width;
             let span = if wide { 2 } else { 1 };
+            let span_px = (
+                (metrics.x(col + span) - x) as u32,
+                (metrics.y(row + 1) - y) as u32,
+            );
             let symbol = cell.symbol.as_str();
             if !symbol.is_empty() && symbol != " " && cell.modifier & HIDDEN == 0 {
-                if let Some(entry) = self.glyphs.entry(symbol, cell_style(cell), span) {
+                if let Some(entry) =
+                    self.glyphs
+                        .entry(symbol, cell_style(cell), span as u32, span_px)
+                {
                     self.quads.push(Quad {
                         pos: [x + entry.left as f32, y + entry.top as f32],
                         size: [entry.width as f32, entry.height as f32],
@@ -738,12 +831,11 @@ impl Renderer {
                 }
             }
             if cell.modifier & (UNDERLINED | CROSSED_OUT) != 0 {
-                decorations.push((x, y, span, cell.modifier, colors.fg));
+                decorations.push((x, y, span, span_px.0 as f32, cell.modifier, colors.fg));
             }
         }
         let stroke = metrics.stroke as f32;
-        for (x, y, span, modifier, fg) in decorations {
-            let width = cw * span as f32;
+        for (x, y, span, width, modifier, fg) in decorations {
             let color = to_f32(fg, 1.0);
             if modifier & UNDERLINED != 0 {
                 let base = y + metrics.underline_offset as f32;
@@ -756,7 +848,7 @@ impl Renderer {
                         if let Some(entry) = self.glyphs.curl() {
                             for i in 0..span {
                                 self.quads.push(Quad {
-                                    pos: [x + cw * i as f32, y + entry.top as f32],
+                                    pos: [x + metrics.pitch_x * i as f32, y + entry.top as f32],
                                     size: [entry.width as f32, entry.height as f32],
                                     uv: [
                                         entry.x as f32,
@@ -790,7 +882,6 @@ impl Renderer {
                 self.rect(x, middle, width, stroke, color);
             }
         }
-        let _ = ch;
     }
 
     fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: [f32; 4]) {
@@ -805,7 +896,6 @@ impl Renderer {
 
     fn cursor_quads(&mut self, screen: &Screen, cursor: &CursorState, focused: bool) -> Vec<Quad> {
         let metrics = self.glyphs.fonts.metrics;
-        let (cw, ch) = (metrics.width as f32, metrics.height as f32);
         if !cursor.visible || cursor.x >= screen.width || cursor.y >= screen.height {
             return Vec::new();
         }
@@ -815,9 +905,11 @@ impl Renderer {
         };
         let colors = cell_colors(cell, &self.theme);
         let color = to_f32(self.theme.cursor, 1.0);
-        let x = f32::from(cursor.x) * cw;
-        let y = f32::from(cursor.y) * ch;
-        let thin = (ch * 0.04 * 1.5).round().max(2.0);
+        let x = metrics.x(usize::from(cursor.x));
+        let y = metrics.y(usize::from(cursor.y));
+        let cw = metrics.x(usize::from(cursor.x) + 1) - x;
+        let ch = metrics.y(usize::from(cursor.y) + 1) - y;
+        let thin = (metrics.pitch_y * 0.04 * 1.5).round().max(2.0);
         let mut quads = Vec::new();
         let rect = |x: f32, y: f32, w: f32, h: f32| Quad {
             pos: [x, y],
@@ -840,7 +932,10 @@ impl Renderer {
                 quads.push(rect(x, y, cw, ch));
                 let symbol = cell.symbol.as_str();
                 if !symbol.is_empty() && symbol != " " {
-                    if let Some(entry) = self.glyphs.entry(symbol, cell_style(cell), 1) {
+                    if let Some(entry) =
+                        self.glyphs
+                            .entry(symbol, cell_style(cell), 1, (cw as u32, ch as u32))
+                    {
                         quads.push(Quad {
                             pos: [x + entry.left as f32, y + entry.top as f32],
                             size: [entry.width as f32, entry.height as f32],
@@ -884,74 +979,143 @@ impl Renderer {
         }
     }
 
-    fn update_preview(&mut self, screen: &Screen) {
-        self.built_preview = screen.preview_generation;
-        self.preview = None;
-        let Some(preview) = screen.preview.as_ref() else {
-            return;
-        };
-        let (width, height) = preview.image.dimensions();
-        if width == 0 || height == 0 {
-            return;
-        }
-        let texture = self.device.create_texture_with_data(
-            &self.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("preview"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
+    fn upload_image(&mut self, source: &Arc<image::RgbaImage>) -> wgpu::BindGroup {
+        let (width, height) = source.dimensions();
+        let levels = mip_chain(source);
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: levels.len() as u32 + 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, pixels) in std::iter::once(source.as_ref())
+            .chain(levels.iter())
+            .enumerate()
+        {
+            let (w, h) = pixels.dimensions();
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                pixels.as_raw(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
                     depth_or_array_layers: 1,
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            preview.image.as_raw(),
-        );
-        let bind = Self::image_bind(
+            );
+        }
+        Self::image_bind(
             &self.device,
             &self.image_layout,
             &texture,
             &self.nearest,
-            &self.linear,
-        );
-        let metrics = self.glyphs.fonts.metrics;
-        let sx = if preview.cell.0 > 0 {
-            metrics.width as f32 / preview.cell.0 as f32
-        } else {
-            1.0
-        };
-        let sy = if preview.cell.1 > 0 {
-            metrics.height as f32 / preview.cell.1 as f32
-        } else {
-            1.0
-        };
-        let quad = Quad {
-            pos: [
-                (preview.x as f32 * sx).round(),
-                (preview.y as f32 * sy).round(),
-            ],
-            size: [width as f32 * sx, height as f32 * sy],
-            uv: [0.0, 0.0, width as f32, height as f32],
-            color: [1.0; 4],
-            kind: KIND_IMAGE,
-        };
-        let buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("preview quad"),
-                contents: bytemuck::bytes_of(&quad),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
-        self.preview = Some((bind, buffer));
+            &self.mip_sampler,
+        )
     }
 
-    /// Draws the screen. Returns the frame's pixels when `capture` is set.
+    fn update_preview(&mut self, screen: &Screen) {
+        self.built_preview = screen.preview_generation;
+        self.preview.clear();
+        let generation = screen.preview_generation;
+        let Some(preview) = screen.preview.as_ref() else {
+            self.images.clear();
+            return;
+        };
+        let metrics = self.glyphs.fonts.metrics;
+        // Client cell pixels → window pixels (the window's pitch can be fractional).
+        let sx = metrics.pitch_x / preview.cell.0.max(1) as f32;
+        let sy = metrics.pitch_y / preview.cell.1.max(1) as f32;
+        for layer in &preview.layers {
+            let [_, _, src_w, src_h] = layer.source;
+            let [dx, dy, dw, dh] = layer.dest;
+            if src_w == 0 || src_h == 0 || dw == 0 || dh == 0 {
+                continue;
+            }
+            let key = Arc::as_ptr(&layer.image) as usize;
+            if !self.images.contains_key(&key) {
+                let bind = self.upload_image(&layer.image);
+                self.images.insert(
+                    key,
+                    ImageTexture {
+                        _source: layer.image.clone(),
+                        bind,
+                        last_used: generation,
+                    },
+                );
+            }
+            if let Some(texture) = self.images.get_mut(&key) {
+                texture.last_used = generation;
+            }
+            let (mut x, mut y) = (dx as f32 * sx, dy as f32 * sy);
+            let (mut w, mut h) = (dw as f32 * sx, dh as f32 * sy);
+            // Cell rounding can stretch an image slightly; keep its aspect
+            // ratio and centre it instead. Larger mismatches are deliberate.
+            let source_aspect = src_w as f32 / src_h as f32;
+            let dest_aspect = w / h;
+            let mismatch = (source_aspect / dest_aspect - 1.0).abs();
+            if mismatch > 0.0005 && mismatch < 0.1 {
+                if source_aspect > dest_aspect {
+                    let fitted = w / source_aspect;
+                    y += (h - fitted) / 2.0;
+                    h = fitted;
+                } else {
+                    let fitted = h * source_aspect;
+                    x += (w - fitted) / 2.0;
+                    w = fitted;
+                }
+            }
+            let quad = Quad {
+                pos: [x.round(), y.round()],
+                size: [w.round().max(1.0), h.round().max(1.0)],
+                uv: [
+                    layer.source[0] as f32,
+                    layer.source[1] as f32,
+                    src_w as f32,
+                    src_h as f32,
+                ],
+                color: [1.0; 4],
+                kind: KIND_IMAGE,
+            };
+            let buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("image quad"),
+                    contents: bytemuck::bytes_of(&quad),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+            self.preview.push((key, buffer));
+        }
+        // Keep recently shown pages for instant paging back; drop the rest.
+        if self.images.len() > 8 {
+            let mut ages: Vec<(u64, usize)> = self
+                .images
+                .iter()
+                .map(|(key, texture)| (texture.last_used, *key))
+                .collect();
+            ages.sort_unstable();
+            for (_, key) in ages.into_iter().take(self.images.len() - 8) {
+                self.images.remove(&key);
+            }
+        }
+    }
+
     /// Takes what the frame needs from the screen. Call with the screen locked;
     /// [`Self::render`] then runs without holding it.
     pub(crate) fn prepare(&mut self, screen: &Screen, cursor_on: bool, focused: bool) {
@@ -1018,7 +1182,7 @@ impl Renderer {
         let metrics = self.glyphs.fonts.metrics;
         let globals = Globals {
             screen: [self.config.width as f32, self.config.height as f32],
-            cell: [metrics.width as f32, metrics.height as f32],
+            cell: [metrics.pitch_x, metrics.pitch_y],
             grid: [f32::from(self.grid.0), f32::from(self.grid.1)],
             origin: [0.0, 0.0],
             default_bg: to_f32(self.theme.background, 1.0),
@@ -1093,10 +1257,15 @@ impl Renderer {
                 pass.set_vertex_buffer(0, self.cursor_buffer.slice(..));
                 pass.draw(0..6, 0..self.cursor_count);
             }
-            if let Some((bind, buffer)) = &self.preview {
-                pass.set_bind_group(1, bind, &[]);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..6, 0..1);
+            if !self.preview.is_empty() {
+                pass.set_pipeline(&self.image_pipeline);
+                for (key, buffer) in &self.preview {
+                    if let Some(texture) = self.images.get(key) {
+                        pass.set_bind_group(1, &texture.bind, &[]);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(0..6, 0..1);
+                    }
+                }
             }
         }
         let readback = capture_texture.map(|texture| {

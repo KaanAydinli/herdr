@@ -146,23 +146,25 @@ struct App {
 }
 
 impl App {
-    fn pixel_size(&self, scale: f64) -> f32 {
-        // Pango: points at 96 dpi, times the window's zoom and display scale.
-        self.theme.font_points * 96.0 / 72.0 * self.zoom * scale as f32
+    /// Pango's logical font size: points at 96 dpi, times the window's zoom.
+    fn logical_size(&self) -> f32 {
+        self.theme.font_points * 96.0 / 72.0 * self.zoom
     }
 
     fn load_fonts(&self, scale: f64) -> Option<font::Fonts> {
-        font::Fonts::new(&self.theme.font_family, self.pixel_size(scale))
-            .or_else(|| font::Fonts::new("monospace", self.pixel_size(scale)))
+        let scale = scale as f32;
+        font::Fonts::new(&self.theme.font_family, self.logical_size(), scale)
+            .or_else(|| font::Fonts::new("monospace", self.logical_size(), scale))
     }
 
     fn compute_grid(&self) -> Option<(u16, u16, u32, u32)> {
         let renderer = self.renderer.as_ref()?;
         let metrics = renderer.metrics();
         let (width, height) = renderer.surface_size();
-        let cols = (width / metrics.width).clamp(1, u32::from(u16::MAX)) as u16;
-        let rows = (height / metrics.height).clamp(1, u32::from(u16::MAX)) as u16;
-        Some((cols, rows, metrics.width, metrics.height))
+        let cols = font::CellMetrics::fit(width, metrics.pitch_x).min(u32::from(u16::MAX)) as u16;
+        let rows = font::CellMetrics::fit(height, metrics.pitch_y).min(u32::from(u16::MAX)) as u16;
+        let (cell_width, cell_height) = metrics.reported();
+        Some((cols, rows, cell_width, cell_height))
     }
 
     /// Reports the grid to the client when the cell count or cell size changed.
@@ -236,8 +238,8 @@ impl App {
 
     fn cell_at(&self, position: PhysicalPosition<f64>) -> Option<(u16, u16)> {
         let metrics = self.renderer.as_ref()?.metrics();
-        let col = (position.x.max(0.0) / f64::from(metrics.width)) as u16;
-        let row = (position.y.max(0.0) / f64::from(metrics.height)) as u16;
+        let col = metrics.col_at(position.x).min(usize::from(u16::MAX)) as u16;
+        let row = metrics.row_at(position.y).min(usize::from(u16::MAX)) as u16;
         Some((
             col.min(self.grid.0.saturating_sub(1)),
             row.min(self.grid.1.saturating_sub(1)),
@@ -655,8 +657,8 @@ impl ApplicationHandler<UserEvent> for App {
                     MouseScrollDelta::PixelDelta(pixels) => {
                         self.wheel_pixels.0 += pixels.x;
                         self.wheel_pixels.1 += pixels.y;
-                        let step_x = f64::from(metrics.width);
-                        let step_y = f64::from(metrics.height);
+                        let step_x = f64::from(metrics.pitch_x);
+                        let step_y = f64::from(metrics.pitch_y);
                         let lines_x = (self.wheel_pixels.0 / step_x).trunc();
                         let lines_y = (self.wheel_pixels.1 / step_y).trunc();
                         self.wheel_pixels.0 -= lines_x * step_x;

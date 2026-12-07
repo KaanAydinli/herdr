@@ -20,13 +20,24 @@ use crate::protocol::{CursorState, FrameData, PaneSurfacePatchRow};
 pub(crate) const ICON_COMPUTER: char = '\u{F5A00}';
 pub(crate) const ICON_CLOUD: char = '\u{F5A01}';
 
-/// A composited image preview, in device pixels relative to the cell grid.
+/// One image placement: a rectangle of a decoded source drawn into a
+/// rectangle of the grid. The window scales it on the GPU, so panning and
+/// zooming change only rectangles, never pixels.
+pub(crate) struct PreviewLayer {
+    /// Decoded source, shared with the client's decode cache. The same `Arc`
+    /// means the same pixels, so the window uploads each source once.
+    pub(crate) image: Arc<image::RgbaImage>,
+    /// `[x, y, width, height]` in source pixels.
+    pub(crate) source: [u32; 4],
+    /// `[x, y, width, height]` in the client's cell-pixel coordinates.
+    pub(crate) dest: [u32; 4],
+}
+
+/// The images over the cells, bottom to top.
 pub(crate) struct Preview {
-    pub(crate) x: u32,
-    pub(crate) y: u32,
-    /// The cell pitch the client used to place the image.
+    /// The cell size the client placed them with.
     pub(crate) cell: (u32, u32),
-    pub(crate) image: image::RgbaImage,
+    pub(crate) layers: Vec<PreviewLayer>,
 }
 
 pub(crate) trait Host: Send + Sync {

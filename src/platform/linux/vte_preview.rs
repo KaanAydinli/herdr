@@ -96,14 +96,12 @@ pub(crate) struct Presenter {
 impl Presenter {
     pub(crate) fn write(&mut self, out: &mut impl Write, layers: &[Layer]) -> io::Result<()> {
         if let Some(host) = crate::gui_host::get() {
-            // The window draws the composited pixels itself: no file, no termprop.
-            let preview = composite(layers).and_then(|(x, y, image)| {
+            // The window scales the decoded sources itself: no file, no termprop.
+            let preview = crate::kitty_graphics::vte::host_layers(layers).and_then(|layers_out| {
                 let cell = layers.first()?.cell;
                 Some(crate::gui_host::Preview {
-                    x,
-                    y,
                     cell: (cell.width_px, cell.height_px),
-                    image,
+                    layers: layers_out,
                 })
             });
             host.present_preview(preview);

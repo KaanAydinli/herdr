@@ -31,7 +31,9 @@ fn vs_background(@builtin(vertex_index) index: u32) -> BgOut {
 
 @fragment
 fn fs_background(in: BgOut) -> @location(0) vec4<f32> {
-    let cell = floor((in.position.xy - globals.origin) / globals.cell);
+    // Column c spans [floor(c * pitch), floor((c + 1) * pitch)), as on the CPU.
+    let pixel = floor(in.position.xy - globals.origin);
+    let cell = ceil((pixel + 1.0) / globals.cell) - 1.0;
     if (cell.x >= 0.0 && cell.y >= 0.0 && cell.x < globals.grid.x && cell.y < globals.grid.y) {
         return textureLoad(backgrounds, vec2<i32>(cell), 0);
     }
@@ -97,4 +99,12 @@ fn fs_quad(in: QuadOut) -> @location(0) vec4<f32> {
             return vec4<f32>(t.rgb * t.a, t.a);
         }
     }
+}
+
+// Image layers: implicit derivatives pick the mip level, so pages and photos
+// downscale cleanly at any zoom.
+@fragment
+fn fs_image(in: QuadOut) -> @location(0) vec4<f32> {
+    let t = textureSample(image, linear_sampler, in.uv);
+    return vec4<f32>(t.rgb * t.a, t.a);
 }
