@@ -54,6 +54,7 @@ impl ClientShellState {
                 && self.endpoint_status(&self.active_endpoint_id)
                     == Some(ClientEndpointStatus::Online)
         });
+        let machine_switcher = self.machine_switcher_active();
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
@@ -78,7 +79,28 @@ impl ClientShellState {
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
         };
-        if let Some(snapshot) = local_snapshot {
+        if machine_switcher {
+            let rest = super::machine_switcher::render(
+                &mut buffer,
+                sidebar,
+                &self.config,
+                &self.endpoints,
+                &self.active_endpoint_id,
+                &mut self.hits,
+                false,
+            );
+            render::render_sidebar_background(&mut buffer, rest, &self.config.palette);
+            render::put_text(
+                &mut buffer,
+                rest.x,
+                rest.y,
+                rest.width,
+                " spaces",
+                Style::default()
+                    .fg(self.config.palette.overlay0)
+                    .add_modifier(Modifier::BOLD),
+            );
+        } else if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
                 &mut buffer,
                 sidebar,

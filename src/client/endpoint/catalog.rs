@@ -371,13 +371,13 @@ pub(super) fn store_private_json(
 }
 
 pub(crate) fn catalog_path() -> PathBuf {
-    crate::config::state_dir()
+    crate::config::client_state_dir()
         .join("client")
         .join("endpoints.json")
 }
 
 fn selection_path() -> PathBuf {
-    crate::config::state_dir()
+    crate::config::client_state_dir()
         .join("client")
         .join("endpoint-selection.json")
 }

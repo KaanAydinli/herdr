@@ -36,7 +36,7 @@ pub(super) fn path_for_local_endpoint(socket_path: &Path) -> PathBuf {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    crate::config::state_dir()
+    crate::config::client_state_dir()
         .join("client-shell")
         .join(format!("local-{hash:016x}.json"))
 }
@@ -50,7 +50,7 @@ pub(super) fn path_for_remote_endpoint(target: &str, session: &str) -> PathBuf {
         hash.update((part.len() as u64).to_le_bytes());
         hash.update(part.as_bytes());
     }
-    crate::config::state_dir()
+    crate::config::client_state_dir()
         .join("client-shell")
         .join(format!("remote-{:x}.json", hash.finalize()))
 }

@@ -172,6 +172,7 @@ impl ClientShellConfig {
             confirm_close: config.ui.confirm_close,
             mouse_capture: config.ui.mouse_capture,
             window_controls: crate::platform::host_window_controls(),
+            machine_switcher: crate::gui_host::active(),
             mouse_scroll_lines: config.ui.mouse_scroll_lines(),
             right_click_passthrough_modifiers: config.ui.right_click_passthrough_modifiers(),
             redraw_on_focus_gained: config.ui.redraw_on_focus_gained,

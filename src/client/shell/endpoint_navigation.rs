@@ -129,7 +129,8 @@ impl ClientShellState {
         outcome: &mut ClientShellInput,
     ) -> bool {
         use crate::input::KeybindAction;
-        if !self.multi_endpoint_active() {
+        // herdrapp's machine switcher keeps navigation on the visible machine.
+        if !self.multi_endpoint_active() || self.machine_switcher_active() {
             return false;
         }
         if matches!(
@@ -249,7 +250,7 @@ impl ClientShellState {
     }
 
     /// Selecting a machine that is waiting to reconnect asks for an attempt now.
-    fn select_unready_machine(
+    pub(super) fn select_unready_machine(
         &mut self,
         endpoint_id: &ClientEndpointId,
         outcome: &mut ClientShellInput,

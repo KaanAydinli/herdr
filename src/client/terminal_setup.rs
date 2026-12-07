@@ -59,7 +59,7 @@ pub(super) fn setup_terminal_with_capabilities(
         #[cfg(windows)]
         restore_windows_input_mode: Arc::new(WindowsInputModeRestore::default()),
     };
-    crate::terminal_modes::clear_host_mouse_reporting(&mut io::stdout())?;
+    crate::terminal_modes::clear_host_mouse_reporting(&mut crate::gui_host::stdout())?;
     let host_color_scheme_reports =
         should_enable_host_color_scheme_reports(enable_client_protocols);
     #[cfg(windows)]
@@ -79,19 +79,23 @@ pub(super) fn setup_terminal_with_capabilities(
         push_keyboard_enhancement_flags()?;
         let (probe, buffered_input) = query_host_capabilities(true);
         set_mouse_capture(mouse_capture, false)?;
-        execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
+        execute!(
+            crate::gui_host::stdout(),
+            EnableBracketedPaste,
+            EnableFocusChange
+        )?;
         if host_color_scheme_reports {
             terminal_guard.reset_host_color_scheme_reports = true;
-            write_host_color_scheme_report_mode(&mut io::stdout(), true)?;
+            write_host_color_scheme_report_mode(&mut crate::gui_host::stdout(), true)?;
         }
         (probe, buffered_input)
     } else {
         if should_enable_host_color_scheme_reports(true) {
-            write_host_color_scheme_report_mode(&mut io::stdout(), false)?;
+            write_host_color_scheme_report_mode(&mut crate::gui_host::stdout(), false)?;
         }
         let (probe, buffered_input) = query_host_capabilities(false);
         set_mouse_capture(mouse_capture, false)?;
-        execute!(io::stdout(), EnableBracketedPaste)?;
+        execute!(crate::gui_host::stdout(), EnableBracketedPaste)?;
         (probe, buffered_input)
     };
 
@@ -108,7 +112,7 @@ pub(super) fn setup_terminal_with_capabilities(
         && windows_virtual_terminal_input.active
         && windows_win32_input_mode_enabled()
     {
-        enable_windows_win32_input_mode(&mut io::stdout())?;
+        enable_windows_win32_input_mode(&mut crate::gui_host::stdout())?;
     }
 
     let modify_other_keys_mode = enable_client_protocols
@@ -117,11 +121,11 @@ pub(super) fn setup_terminal_with_capabilities(
     if let Some(mode) = modify_other_keys_mode {
         terminal_guard.reset_modify_other_keys = true;
         terminal_guard.modify_other_keys_sequence = Some(mode.set_sequence());
-        io::stdout().write_all(mode.set_sequence())?;
-        io::stdout().flush()?;
+        crate::gui_host::stdout().write_all(mode.set_sequence())?;
+        crate::gui_host::stdout().flush()?;
     }
 
-    execute!(io::stdout(), DisableLineWrap)?;
+    execute!(crate::gui_host::stdout(), DisableLineWrap)?;
 
     terminal_guard.host_escape_disambiguation_active = host_probe.escape_disambiguation;
     terminal_guard.host_sgr_pixel_mouse = host_probe.sgr_pixel_mouse;
@@ -181,9 +185,9 @@ fn query_host_capabilities(query_keyboard: bool) -> (HostTerminalProbe, Vec<u8>)
     } else {
         PIXEL_MOUSE_QUERY
     };
-    if let Err(err) = io::stdout()
+    if let Err(err) = crate::gui_host::stdout()
         .write_all(query)
-        .and_then(|()| io::stdout().flush())
+        .and_then(|()| crate::gui_host::stdout().flush())
     {
         tracing::debug!(%err, "host capability query unavailable");
         return (HostTerminalProbe::default(), buffered_input);
@@ -616,34 +620,39 @@ pub(super) fn set_mouse_capture(enabled: bool, sgr_pixels: bool) -> io::Result<(
     #[cfg(windows)]
     if windows_uses_vt_mouse_reporting() {
         if !enabled {
-            crate::terminal_modes::clear_host_mouse_reporting(&mut io::stdout())?;
+            crate::terminal_modes::clear_host_mouse_reporting(&mut crate::gui_host::stdout())?;
         }
         return crate::terminal_modes::set_windows_mouse_reporting(
-            &mut io::stdout(),
+            &mut crate::gui_host::stdout(),
             enabled,
             sgr_pixels,
         );
     }
     #[cfg(windows)]
-    return set_windows_native_mouse_capture(&mut io::stdout(), enabled, sgr_pixels, |enabled| {
-        if enabled {
-            execute!(io::stdout(), EnableMouseCapture)
-        } else {
-            disable_windows_native_mouse_capture()
-        }
-    });
+    return set_windows_native_mouse_capture(
+        &mut crate::gui_host::stdout(),
+        enabled,
+        sgr_pixels,
+        |enabled| {
+            if enabled {
+                execute!(crate::gui_host::stdout(), EnableMouseCapture)
+            } else {
+                disable_windows_native_mouse_capture()
+            }
+        },
+    );
     #[cfg(not(windows))]
-    crate::terminal_modes::clear_host_mouse_reporting(&mut io::stdout())?;
+    crate::terminal_modes::clear_host_mouse_reporting(&mut crate::gui_host::stdout())?;
     #[cfg(not(windows))]
     if enabled {
-        execute!(io::stdout(), EnableMouseCapture)?;
+        execute!(crate::gui_host::stdout(), EnableMouseCapture)?;
         if sgr_pixels {
-            io::stdout().write_all(b"\x1b[?1016h")?;
-            io::stdout().flush()?;
+            crate::gui_host::stdout().write_all(b"\x1b[?1016h")?;
+            crate::gui_host::stdout().flush()?;
         }
         Ok(())
     } else {
-        match execute!(io::stdout(), DisableMouseCapture) {
+        match execute!(crate::gui_host::stdout(), DisableMouseCapture) {
             Ok(()) => Ok(()),
             Err(err) => Err(err),
         }
@@ -652,7 +661,7 @@ pub(super) fn set_mouse_capture(enabled: bool, sgr_pixels: bool) -> io::Result<(
 
 #[cfg(windows)]
 fn disable_windows_native_mouse_capture() -> io::Result<()> {
-    match execute!(io::stdout(), DisableMouseCapture) {
+    match execute!(crate::gui_host::stdout(), DisableMouseCapture) {
         Ok(()) => Ok(()),
         Err(err) if err.to_string() == "Initial console modes not set" => Ok(()),
         Err(err) => Err(err),
@@ -688,14 +697,14 @@ fn restore_terminal_state(
 ) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if crate::platform::vte_preview::enabled() {
-        let _ = io::stdout().write_all(crate::platform::vte_preview::CLEAR);
+        let _ = crate::gui_host::stdout().write_all(crate::platform::vte_preview::CLEAR);
     }
-    let _ = clear_received_kitty_graphics(&mut io::stdout());
+    let _ = clear_received_kitty_graphics(&mut crate::gui_host::stdout());
 
     // Reset modifyOtherKeys if we enabled it.
     if reset_modify_other_keys {
-        let _ = io::stdout().write_all(b"\x1b[>4;0m");
-        let _ = io::stdout().flush();
+        let _ = crate::gui_host::stdout().write_all(b"\x1b[>4;0m");
+        let _ = crate::gui_host::stdout().flush();
     }
 
     if reset_keyboard_enhancements {
@@ -703,7 +712,7 @@ fn restore_terminal_state(
     }
 
     let _ = execute!(
-        io::stdout(),
+        crate::gui_host::stdout(),
         EnableLineWrap,
         DisableFocusChange,
         DisableBracketedPaste
@@ -719,12 +728,14 @@ fn restore_terminal_state(
     }
 
     let restore_result = ratatui::try_restore();
-    let postlude_result =
-        write_terminal_restore_postlude(&mut io::stdout(), reset_host_color_scheme_reports);
+    let postlude_result = write_terminal_restore_postlude(
+        &mut crate::gui_host::stdout(),
+        reset_host_color_scheme_reports,
+    );
 
     #[cfg(windows)]
     if windows_win32_input_mode_enabled() {
-        let _ = disable_windows_win32_input_mode(&mut io::stdout());
+        let _ = disable_windows_win32_input_mode(&mut crate::gui_host::stdout());
     }
 
     restore_result.and(postlude_result)
@@ -733,7 +744,7 @@ fn restore_terminal_state(
 #[cfg(not(windows))]
 fn push_keyboard_enhancement_flags() -> io::Result<()> {
     execute!(
-        io::stdout(),
+        crate::gui_host::stdout(),
         PushKeyboardEnhancementFlags(crate::input::ime_compatible_keyboard_enhancement_flags())
     )
 }
@@ -745,7 +756,7 @@ fn push_keyboard_enhancement_flags() -> io::Result<()> {
 
 #[cfg(not(windows))]
 fn pop_keyboard_enhancement_flags() -> io::Result<()> {
-    execute!(io::stdout(), PopKeyboardEnhancementFlags)
+    execute!(crate::gui_host::stdout(), PopKeyboardEnhancementFlags)
 }
 
 #[cfg(windows)]
@@ -806,6 +817,25 @@ pub(super) fn write_host_keyboard_protocol_refresh(
 }
 
 impl TerminalGuard {
+    /// The herdrapp window as host: it speaks the kitty keyboard protocol and
+    /// reports grid mouse coordinates, so no capability probe is needed.
+    #[cfg(target_os = "linux")]
+    pub(super) fn for_window() -> Self {
+        Self {
+            host_escape_disambiguation_active: true,
+            host_sgr_pixel_mouse: None,
+            buffered_host_input: Vec::new(),
+            reset_keyboard_enhancements: true,
+            reset_modify_other_keys: false,
+            modify_other_keys_sequence: None,
+            reset_host_color_scheme_reports: false,
+            restore_claimed: Arc::new(AtomicBool::new(false)),
+            restored: false,
+            #[cfg(windows)]
+            restore_windows_input_mode: Arc::new(WindowsInputModeRestore::default()),
+        }
+    }
+
     pub(super) fn host_escape_disambiguation_active(&self) -> bool {
         self.host_escape_disambiguation_active
     }
@@ -852,7 +882,7 @@ impl TerminalGuard {
         )
         .active;
         if active && windows_win32_input_mode_enabled() {
-            enable_windows_win32_input_mode(&mut io::stdout())?;
+            enable_windows_win32_input_mode(&mut crate::gui_host::stdout())?;
         }
         Ok(())
     }

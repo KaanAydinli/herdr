@@ -154,6 +154,12 @@ impl ClientShellState {
                     }));
                 build_lanes(&mut graph.rows);
             }
+            // A machine switch cancels the request in flight; ask again at once
+            // instead of showing the cancellation until the next refresh.
+            Err(error) if error.code.as_deref() == Some("endpoint_cancelled") => {
+                graph.next_refresh = Some(Instant::now());
+                return (false, Vec::new());
+            }
             Err(error) => graph.message = Some(error.message),
             Ok(_) => graph.message = Some("Unexpected Git history response".into()),
         }

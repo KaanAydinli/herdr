@@ -86,7 +86,7 @@ impl Drop for ClientState {
     fn drop(&mut self) {
         if self.attach_escape.is_some() {
             let _ = crate::terminal_modes::set_direct_host_keyboard_protocol(
-                &mut io::stdout(),
+                &mut crate::gui_host::stdout(),
                 &mut self.direct_keyboard_protocol,
                 0,
                 0,
@@ -317,7 +317,7 @@ impl ClientState {
         if self.presentation_frozen || graphics.is_empty() || !self.kitty_graphics_enabled {
             return;
         }
-        let mut stdout = io::stdout();
+        let mut stdout = crate::gui_host::stdout();
         let _ = write_encoded_frame_with_graphics(&mut stdout, &[], graphics);
         let _ = stdout.flush();
     }
@@ -332,6 +332,10 @@ impl ClientState {
         {
             crate::render_prof::event("client_surface_patch.fallback.repaint");
             return Ok(false);
+        }
+        if let Some(host) = crate::gui_host::get() {
+            host.present_patch(patch.rows, patch.cursor);
+            return Ok(true);
         }
         let rows = if self.draw_host_cursor {
             let Some(rows) = self
@@ -356,7 +360,7 @@ impl ClientState {
         crate::render_prof::duration_since("client_surface_patch.encode", encode_started);
         let write_started = crate::render_prof::timer();
         if !encoded.bytes.is_empty() {
-            let mut stdout = io::stdout();
+            let mut stdout = crate::gui_host::stdout();
             stdout.write_all(&encoded.bytes)?;
             stdout.flush()?;
         }
@@ -550,7 +554,7 @@ impl ClientState {
         &mut self,
         frame_data: impl Into<frame_output::ComposedFrame>,
     ) -> bool {
-        self.try_present_frame_to(&mut io::stdout(), frame_data)
+        self.try_present_frame_to(&mut crate::gui_host::stdout(), frame_data)
     }
 
     pub(super) fn try_present_frame_to(
@@ -569,6 +573,28 @@ impl ClientState {
         // Keep semantic links internally and restore native links when capture is off.
         if self.shell_mouse_capture_preference {
             frame_data.hyperlinks.clear();
+        }
+        if let Some(host) = crate::gui_host::get() {
+            // The window takes cells, not ANSI. Graphics reach it as a composited
+            // preview, exactly as a VTE preview host receives them.
+            if self.kitty_graphics_enabled {
+                for operation in graphics.operations {
+                    match operation {
+                        #[cfg(target_os = "linux")]
+                        crate::kitty_graphics::GraphicsOperation::VteScene(layers) => {
+                            let _ = self.image_files.vte.write(&mut io::sink(), &layers);
+                        }
+                        crate::kitty_graphics::GraphicsOperation::Bytes(bytes) => {
+                            host.output(&bytes);
+                        }
+                        crate::kitty_graphics::GraphicsOperation::Upload { .. } => {}
+                    }
+                }
+                self.pending_native_cleanup.clear();
+            }
+            host.present_frame(frame_data);
+            self.repaint_pending = false;
+            return true;
         }
         let frame_data = if self.draw_host_cursor {
             render_ansi::frame_with_drawn_cursor(frame_data)

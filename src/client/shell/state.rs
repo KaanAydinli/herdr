@@ -44,6 +44,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) mouse_capture: bool,
     /// The host window is borderless; draw its window buttons in the tab bar.
     pub(super) window_controls: bool,
+    /// herdrapp: show one machine at a time behind a row of machine icons.
+    pub(super) machine_switcher: bool,
     pub(super) mouse_scroll_lines: usize,
     pub(super) right_click_passthrough_modifiers: Option<crossterm::event::KeyModifiers>,
     pub(super) redraw_on_focus_gained: bool,
@@ -86,6 +88,7 @@ pub(super) enum ClientMobileTarget {
 #[derive(Default)]
 pub(super) struct ShellHitMap {
     pub(super) machines: Vec<MachineHit>,
+    pub(super) machine_switch: Vec<super::machine_switcher::MachineSwitchHit>,
     pub(super) workspaces: Vec<WorkspaceHit>,
     pub(super) workspace_body: Rect,
     pub(super) workspace_scrollbar: Rect,

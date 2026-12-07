@@ -16,4 +16,7 @@ pub(super) struct ClientLoopConfig {
     pub(super) remote_image_paste_key:
         Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
     pub(super) shell_config: Option<shell::ClientShellConfig>,
+    /// herdrapp: input from the window replaces the stdin and resize threads.
+    #[cfg(target_os = "linux")]
+    pub(super) window_input: Option<std::sync::mpsc::Receiver<WindowInput>>,
 }

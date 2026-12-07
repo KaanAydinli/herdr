@@ -17,7 +17,7 @@ use super::socket_paths::client_socket_path;
 
 /// Maximum time to wait for the server's client socket to become ready
 /// after spawning the server process.
-const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Poll interval when waiting for the server socket to appear.
 const SOCKET_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -208,7 +208,12 @@ pub fn spawn_server_daemon() -> io::Result<u32> {
             format!("failed to determine herdr executable path: {err}"),
         )
     })?;
+    spawn_server_daemon_from(exe)
+}
 
+/// Spawns `exe server` as the background daemon (herdrapp starts the herdr
+/// binary next to it rather than itself).
+pub fn spawn_server_daemon_from(exe: PathBuf) -> io::Result<u32> {
     info!(exe = %exe.display(), "spawning server daemon");
 
     let mut command = build_server_daemon_command(exe);

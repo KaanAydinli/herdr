@@ -41,6 +41,25 @@ pub fn state_dir() -> PathBuf {
     platform_state_dir()
 }
 
+/// Client-side state (saved machines, shell preferences). The herdrapp window
+/// keeps its own copy next to Herdr's, so its machines never change what the
+/// terminal client shows.
+pub fn client_state_dir() -> PathBuf {
+    let dir = state_dir();
+    if !crate::gui_host::active() {
+        return dir;
+    }
+    let name = if cfg!(debug_assertions) {
+        "herdrapp-dev"
+    } else {
+        "herdrapp"
+    };
+    match dir.parent() {
+        Some(parent) => parent.join(name),
+        None => dir.join(name),
+    }
+}
+
 #[cfg(windows)]
 fn platform_config_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("APPDATA") {

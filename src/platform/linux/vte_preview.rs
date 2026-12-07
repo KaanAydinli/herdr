@@ -9,7 +9,8 @@ use crate::kitty_graphics::vte::{composite, Layer};
 pub(crate) const CLEAR: &[u8] = b"\x1b]666;vte.ext.herdr.preview\x1b\\";
 
 pub(crate) fn enabled() -> bool {
-    opted_in("HERDR_VTE_PREVIEW")
+    // The herdrapp window is a preview host by construction.
+    crate::gui_host::active() || opted_in("HERDR_VTE_PREVIEW")
 }
 
 // The host only sees these sequences when Herdr writes straight to its VTE, so
@@ -24,7 +25,7 @@ fn opted_in(var: &str) -> bool {
 /// The host window is borderless and expects Herdr to draw its window controls.
 pub(crate) fn host_window_controls() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| opted_in("HERDR_VTE_WINDOW_CONTROLS"))
+    *ENABLED.get_or_init(|| crate::gui_host::active() || opted_in("HERDR_VTE_WINDOW_CONTROLS"))
 }
 
 pub(crate) fn request_host_window(action: crate::platform::HostWindowAction) {
@@ -37,7 +38,7 @@ pub(crate) fn request_host_window(action: crate::platform::HostWindowAction) {
         crate::platform::HostWindowAction::Move => "move",
         crate::platform::HostWindowAction::Close => "close",
     };
-    let mut stdout = io::stdout();
+    let mut stdout = crate::gui_host::stdout();
     if let Err(err) =
         write!(stdout, "\x1b]666;vte.ext.herdr.window={value}\x1b\\").and_then(|()| stdout.flush())
     {
@@ -94,6 +95,20 @@ pub(crate) struct Presenter {
 
 impl Presenter {
     pub(crate) fn write(&mut self, out: &mut impl Write, layers: &[Layer]) -> io::Result<()> {
+        if let Some(host) = crate::gui_host::get() {
+            // The window draws the composited pixels itself: no file, no termprop.
+            let preview = composite(layers).and_then(|(x, y, image)| {
+                let cell = layers.first()?.cell;
+                Some(crate::gui_host::Preview {
+                    x,
+                    y,
+                    cell: (cell.width_px, cell.height_px),
+                    image,
+                })
+            });
+            host.present_preview(preview);
+            return Ok(());
+        }
         let new_file = (|| {
             let (x, y, img) = composite(layers)?;
             let mut file = tempfile::Builder::new()

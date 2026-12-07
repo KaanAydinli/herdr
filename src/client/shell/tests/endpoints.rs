@@ -3020,3 +3020,34 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
 }
+
+#[test]
+fn machine_switcher_shows_one_machine_and_switches_from_its_icons() {
+    let (mut state, remote) = state_with_remote();
+    state.config.machine_switcher = true;
+    let frame = state.compose(120, 40).unwrap();
+    let rows = frame_rows(&frame);
+    assert!(rows[0].contains(crate::gui_host::ICON_COMPUTER));
+    assert!(rows[0].contains(crate::gui_host::ICON_CLOUD));
+    assert!(rows.iter().any(|row| row.contains("spaces")));
+    assert!(!rows.iter().any(|row| row.contains("machines")));
+    assert!(!rows.iter().any(|row| row.contains("remote-workspace")));
+
+    let icon = state
+        .hits
+        .machine_switch
+        .iter()
+        .find(|hit| hit.endpoint_id == remote)
+        .unwrap()
+        .rect;
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: icon.x.saturating_add(1),
+        row: icon.y,
+        modifiers: KeyModifiers::NONE,
+    })]);
+    assert!(outcome.actions.iter().any(|action| matches!(
+        action,
+        ClientShellAction::ActivateEndpoint { endpoint_id, target: None } if *endpoint_id == remote
+    )));
+}

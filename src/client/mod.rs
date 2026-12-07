@@ -40,6 +40,8 @@ mod terminal_sessions;
 mod terminal_setup;
 mod timer;
 mod transport;
+#[cfg(target_os = "linux")]
+mod window;
 
 #[cfg(test)]
 use clipboard_forwarding::decode_clipboard_payload;
@@ -59,6 +61,10 @@ use transport::*;
 pub(crate) use shell::{ClientShellConfig, ClientShellState};
 pub use startup::{run_client, run_terminal_attach};
 pub use terminal_sessions::{run_terminal_session_control, run_terminal_session_observe};
+#[cfg(target_os = "linux")]
+use window::window_input_loop;
+#[cfg(target_os = "linux")]
+pub(crate) use window::{run_window_client, WindowInput, WindowLaunch};
 
 #[cfg(not(windows))]
 use terminal_geometry::query_host_terminal_appearance;
@@ -91,7 +97,7 @@ fn refresh_host_keyboard_protocol(
     focus_reporting: bool,
 ) {
     if let Err(err) = terminal_guard.refresh_host_keyboard_protocol(
-        &mut io::stdout(),
+        &mut crate::gui_host::stdout(),
         report_all_keys,
         focus_reporting,
     ) {
@@ -184,7 +190,7 @@ fn run_client_with_mode(
     // client initializes the terminal, so defer the host mouse reset to
     // `setup_terminal_with_capabilities` instead of emitting raw escapes early.
     #[cfg(not(windows))]
-    crate::terminal_modes::clear_host_mouse_reporting(&mut io::stdout())?;
+    crate::terminal_modes::clear_host_mouse_reporting(&mut crate::gui_host::stdout())?;
     let client_rendered_shell = attach_request.is_none();
     let socket_path = client_socket_path();
     let keybinding_source = client_shell_keybinding_source();
@@ -227,6 +233,8 @@ fn run_client_with_mode(
         endpoint_keybindings,
         remote_image_paste_key,
         shell_config,
+        #[cfg(target_os = "linux")]
+        window_input: None,
     };
 
     crate::logging::startup("client");
@@ -449,7 +457,10 @@ async fn run_client_loop(
 ) -> Result<(), ClientError> {
     #[cfg(windows)]
     let _ = config.mouse_scroll_lines;
-    let draw_host_cursor = attach_escape.is_none() && should_draw_host_cursor(config.host_cursor);
+    // The herdrapp window draws the cursor natively from the frame's cursor state.
+    let draw_host_cursor = attach_escape.is_none()
+        && !crate::gui_host::active()
+        && should_draw_host_cursor(config.host_cursor);
     let is_remote_client = is_remote_client_process();
     let local_unavailable = initial.is_none();
 
@@ -561,23 +572,35 @@ async fn run_client_loop(
         .lock()
         .map(|matcher| matcher.active_handle())
         .unwrap_or_default();
-    std::thread::spawn(move || {
-        input::stdin_reader_loop(
-            stdin_tx,
-            &stdin_quit,
-            will_query_host_terminal_theme,
-            stdin_host_theme_query_pending,
-            will_query_host_cell_size,
-            stdin_mouse_capture_active,
-            stdin_sgr_pixels_active,
-            stdin_escape_disambiguation_active,
-            stdin_initial_host_input,
-            #[cfg(unix)]
-            stdin_direct_response,
-            #[cfg(unix)]
-            stdin_direct_response_active,
-        );
+    #[cfg(target_os = "linux")]
+    let window_input_events = config.window_input.take().map(|window_input| {
+        let window_tx = stdin_tx.clone();
+        let window_quit = should_quit.clone();
+        std::thread::spawn(move || {
+            window_input_loop(window_input, window_tx, &window_quit);
+        })
     });
+    #[cfg(not(target_os = "linux"))]
+    let window_input_events: Option<std::thread::JoinHandle<()>> = None;
+    if window_input_events.is_none() {
+        std::thread::spawn(move || {
+            input::stdin_reader_loop(
+                stdin_tx,
+                &stdin_quit,
+                will_query_host_terminal_theme,
+                stdin_host_theme_query_pending,
+                will_query_host_cell_size,
+                stdin_mouse_capture_active,
+                stdin_sgr_pixels_active,
+                stdin_escape_disambiguation_active,
+                stdin_initial_host_input,
+                #[cfg(unix)]
+                stdin_direct_response,
+                #[cfg(unix)]
+                stdin_direct_response_active,
+            );
+        });
+    }
 
     #[cfg(unix)]
     if will_query_host_terminal_theme {
@@ -597,20 +620,22 @@ async fn run_client_loop(
     let resize_cell_size = reported_cell_size.clone();
     let pixel_geometry_enabled = state.pixel_geometry_enabled;
     let pixel_geometry_fallback = config.pixel_geometry_fallback;
-    std::thread::spawn(move || {
-        resize_poll_loop(
-            resize_tx,
-            cols,
-            rows,
-            initial_cell_width_px,
-            initial_cell_height_px,
-            initial_pixel_geometry_exact,
-            pixel_geometry_enabled,
-            pixel_geometry_fallback,
-            &resize_cell_size,
-            &resize_quit,
-        );
-    });
+    if window_input_events.is_none() {
+        std::thread::spawn(move || {
+            resize_poll_loop(
+                resize_tx,
+                cols,
+                rows,
+                initial_cell_width_px,
+                initial_cell_height_px,
+                initial_pixel_geometry_exact,
+                pixel_geometry_enabled,
+                pixel_geometry_fallback,
+                &resize_cell_size,
+                &resize_quit,
+            );
+        });
+    }
 
     let mut write_stream = if let Some((stream, handshake)) = initial {
         let max_frame_size = if state.kitty_graphics_enabled {
@@ -1628,22 +1653,23 @@ async fn run_client_loop(
                         {
                             record_received_kitty_graphics(&frame.bytes);
                         }
-                        let mut stdout = io::stdout();
+                        let mut stdout = crate::gui_host::stdout();
                         let _ = stdout.write_all(&frame.bytes);
                         let _ = stdout.flush();
                     }
                     ServerMessage::Graphics { bytes } => {
                         if state.kitty_graphics_enabled {
                             record_received_kitty_graphics(&bytes);
-                            let mut stdout = io::stdout();
+                            let mut stdout = crate::gui_host::stdout();
                             let _ = stdout.write_all(&bytes);
                             let _ = stdout.flush();
                         }
                     }
                     ServerMessage::TerminalBell { count } => {
-                        if let Err(err) =
-                            crate::terminal_effects::write_terminal_bells(&mut io::stdout(), count)
-                        {
+                        if let Err(err) = crate::terminal_effects::write_terminal_bells(
+                            &mut crate::gui_host::stdout(),
+                            count,
+                        ) {
                             warn!(err = %err, "failed to emit terminal bell");
                         }
                     }
@@ -1736,7 +1762,7 @@ async fn run_client_loop(
                                     &control,
                                     &path,
                                 );
-                                let mut stdout = io::stdout();
+                                let mut stdout = crate::gui_host::stdout();
                                 let written = state
                                     .flush_native_cleanup(&mut stdout)
                                     .and_then(|()| stdout.write_all(&command))
@@ -2019,11 +2045,11 @@ async fn run_client_loop(
                                 state.present_frame(frame);
                             }
                         }
-                        let _ = io::stdout().flush();
+                        let _ = crate::gui_host::stdout().flush();
                     }
                     ServerMessage::WindowTitle { title } => {
                         let _ = crate::terminal_effects::write_window_title(
-                            &mut io::stdout(),
+                            &mut crate::gui_host::stdout(),
                             title.as_deref(),
                         );
                     }
@@ -2076,7 +2102,7 @@ async fn run_client_loop(
                     } => {
                         if state.attach_escape.is_some() {
                             crate::terminal_modes::set_direct_host_keyboard_protocol(
-                                &mut io::stdout(),
+                                &mut crate::gui_host::stdout(),
                                 &mut state.direct_keyboard_protocol,
                                 flags,
                                 modify_other_keys_level,
@@ -2383,7 +2409,7 @@ async fn run_client_loop(
     // Clean exit (Ctrl+C). Send Detach before closing.
     let detach = ClientMessage::Detach;
     let _ = write_to_server(&mut write_stream, &detach);
-    let _ = io::stdout().flush();
+    let _ = crate::gui_host::stdout().flush();
 
     Ok(())
 }

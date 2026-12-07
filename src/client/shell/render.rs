@@ -268,7 +268,32 @@ pub(super) fn render_shell(
         );
     }
     if layout.sidebar.width > 0 {
-        if state.endpoints.len() > 1 {
+        if config.machine_switcher && state.endpoints.len() > 1 {
+            let rest = super::machine_switcher::render(
+                buffer,
+                layout.sidebar,
+                config,
+                state.endpoints,
+                state.active_endpoint_id,
+                &mut hits,
+                state.sidebar_collapsed,
+            );
+            if state.sidebar_collapsed {
+                render_collapsed_sidebar(
+                    buffer,
+                    rest,
+                    snapshot,
+                    config,
+                    state
+                        .selected_workspace_id
+                        .filter(|target| &target.endpoint_id == state.active_endpoint_id)
+                        .map(|target| target.workspace_id.as_str()),
+                    &mut hits,
+                );
+            } else {
+                render_sidebar(buffer, rest, snapshot, config, &mut state, &mut hits);
+            }
+        } else if state.endpoints.len() > 1 {
             if state.sidebar_collapsed {
                 super::endpoint_sidebar::render_collapsed(
                     buffer,
@@ -331,6 +356,7 @@ pub(super) fn render_shell(
         hits.agent_sort_toggle = Rect::default();
         hits.new_workspace = Rect::default();
         hits.machines.clear();
+        hits.machine_switch.clear();
         hits.workspaces.clear();
         hits.agents.clear();
         hits.endpoint_agents.clear();
