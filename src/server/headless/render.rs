@@ -394,6 +394,51 @@ impl HeadlessServer {
         })
     }
 
+    /// A `cd` reaches the server only as pane output (the next prompt), which
+    /// the retained path streams without rebuilding the shell snapshot, so
+    /// clients kept the old directory until something unrelated forced a full
+    /// render. Shells that report OSC 7 are already covered; this catches the
+    /// rest. Cost: one cwd read per active shell client whose focused pane
+    /// produced output in this render, never per pane.
+    pub(super) fn shell_focused_cwd_changed(
+        &self,
+        sources: &HashSet<crate::layout::PaneId>,
+    ) -> bool {
+        self.clients.iter().any(|(&client_id, client)| {
+            if !client.is_active_shell_client() || client.writer.is_none() {
+                return false;
+            }
+            let Some(snapshot) = client.shell_snapshot.as_ref() else {
+                return false;
+            };
+            let Some(target) = self.shell_target_for_client(client_id) else {
+                return false;
+            };
+            let Some((runtime, pane_id)) = self.shell_focused_runtime(client_id) else {
+                return false;
+            };
+            if !sources.contains(&pane_id) {
+                return false;
+            }
+            let Some(public_id) = self.app.public_pane_id(target.workspace_index, pane_id) else {
+                return false;
+            };
+            // A popup or a focus change the snapshot does not show yet is
+            // left to the render that publishes it.
+            let Some(sent) = snapshot
+                .panes
+                .iter()
+                .find(|pane| pane.focused && pane.pane_id == public_id)
+            else {
+                return false;
+            };
+            focused_cwd_moved(
+                sent.foreground_cwd.as_deref(),
+                runtime.foreground_cwd().as_deref(),
+            )
+        })
+    }
+
     fn terminal_id_for_pane(
         &self,
         pane_id: crate::layout::PaneId,
@@ -1008,5 +1053,30 @@ impl HeadlessServer {
         self.app.full_redraw_pending = false;
         crate::render_prof::duration_since("full_render.total", full_started);
         debug!(cols, rows, foreground_client_id = ?self.foreground_client_id, "rendered virtual frame(s)");
+    }
+}
+
+/// Whether the focused pane's directory differs from the one a client was
+/// last sent. An unreadable directory (process gone, permissions) never
+/// counts as a move, so it cannot force a full render on every output.
+fn focused_cwd_moved(sent: Option<&str>, current: Option<&std::path::Path>) -> bool {
+    current.is_some_and(|current| sent != Some(&*current.display().to_string()))
+}
+
+#[cfg(test)]
+mod focused_cwd_tests {
+    use super::focused_cwd_moved;
+    use std::path::Path;
+
+    #[test]
+    fn a_new_directory_counts_and_an_unreadable_one_does_not() {
+        assert!(focused_cwd_moved(
+            Some("/repo"),
+            Some(Path::new("/repo/src"))
+        ));
+        assert!(focused_cwd_moved(None, Some(Path::new("/repo"))));
+        assert!(!focused_cwd_moved(Some("/repo"), Some(Path::new("/repo"))));
+        assert!(!focused_cwd_moved(Some("/repo"), None));
+        assert!(!focused_cwd_moved(None, None));
     }
 }

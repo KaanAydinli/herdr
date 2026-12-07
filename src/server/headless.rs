@@ -571,6 +571,13 @@ impl HeadlessServer {
                     needs_full_render = true;
                     crate::render_prof::event("full_render_cause.terminal_title_sidebar");
                 }
+                if pty_dirty
+                    && !needs_full_render
+                    && self.shell_focused_cwd_changed(&render_request.pty_sources)
+                {
+                    needs_full_render = true;
+                    crate::render_prof::event("full_render_cause.focused_cwd");
+                }
                 if needs_full_render && !outer_title_synced {
                     self.sync_window_title();
                 }
