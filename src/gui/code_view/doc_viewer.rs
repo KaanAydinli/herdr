@@ -1,9 +1,5 @@
-//! GPU-accelerated continuous multi-page PDF/DOCX viewer and smooth Image viewer.
-//!
-//! Pages are rasterized lazily via `pdftoppm` on background threads and cached
-//! as GPU `egui::TextureHandle` textures. Zooming scales existing textures
-//! immediately at 60fps and upgrades DPI seamlessly in the background so pages
-//! never blank out or disappear.
+//! GPU-accelerated continuous multi-page PDF/DOCX viewer and smooth Image viewer,
+//! styled strictly with Herdr's active palette.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -13,17 +9,17 @@ use std::sync::mpsc;
 use std::thread;
 
 use egui::{
-    Color32, ColorImage, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
+    Color32, ColorImage, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, TextureHandle,
     TextureOptions, Ui, Vec2,
 };
 use image::{ImageDecoder, ImageReader, Limits};
 
+use super::palette::{flat_button, CodePalette};
+
 const MAX_CACHED_TEXTURES: usize = 24;
-const PAGE_GAP: f32 = 16.0;
-const CANVAS_PAD: f32 = 24.0;
-const CANVAS_BG: Color32 = Color32::from_rgb(24, 24, 27);
-const TOOLBAR_BG: Color32 = Color32::from_rgb(33, 35, 40);
-const PAGE_SHADOW: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 95);
+const PAGE_GAP: f32 = 14.0;
+const CANVAS_PAD: f32 = 20.0;
+const PAGE_SHADOW: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 80);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ZoomMode {
@@ -60,7 +56,6 @@ struct CachedPage {
 pub(crate) struct PagedDocViewer {
     doc_gen: u64,
     pub(crate) pdf_path: Option<PathBuf>,
-    /// Page sizes in PDF points `(width_pt, height_pt)`.
     pub(crate) pages: Vec<(f32, f32)>,
     pub(crate) loading_meta: bool,
     pub(crate) meta_error: Option<String>,
@@ -311,26 +306,25 @@ impl PagedDocViewer {
         self.zoom = 1.0;
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, allow_text_toggle: bool) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, allow_text_toggle: bool, pal: &CodePalette) {
         self.frame_tick += 1;
 
-        // Viewer toolbar
+        // Flat Herdr-matched sub-toolbar
         Frame::NONE
-            .fill(TOOLBAR_BG)
-            .inner_margin(Margin::symmetric(10, 5))
+            .fill(pal.panel_bg)
+            .inner_margin(Margin::symmetric(10, 4))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let total = self.pages.len() as u32;
                     if total > 0 && !self.text_mode {
-                        if ui
-                            .add_enabled(self.current_page > 1, egui::Button::new("◀"))
-                            .clicked()
-                        {
+                        if flat_button(ui, "◀", false, self.current_page > 1, pal).clicked() {
                             self.jump_to_page = Some(self.current_page.saturating_sub(1).max(1));
                         }
-                        let resp = ui.add(
+                        let resp = ui.add_sized(
+                            Vec2::new(34.0, 20.0),
                             egui::TextEdit::singleline(&mut self.page_jump_input)
-                                .desired_width(38.0),
+                                .font(FontId::monospace(12.0)),
                         );
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             if let Ok(p) = self.page_jump_input.trim().parse::<u32>() {
@@ -341,56 +335,63 @@ impl PagedDocViewer {
                         }
                         ui.label(
                             RichText::new(format!("/ {total}"))
-                                .color(Color32::from_rgb(165, 172, 184)),
+                                .font(FontId::monospace(12.0))
+                                .color(pal.overlay0),
                         );
-                        if ui
-                            .add_enabled(self.current_page < total, egui::Button::new("▶"))
-                            .clicked()
-                        {
+                        if flat_button(ui, "▶", false, self.current_page < total, pal).clicked() {
                             self.jump_to_page = Some((self.current_page + 1).min(total));
                         }
-                        ui.separator();
+                        ui.label(RichText::new("│").color(pal.surface_dim));
                     }
 
                     if !self.text_mode {
-                        if ui.button("−").on_hover_text("Zoom out (Ctrl+-)").clicked() {
+                        if flat_button(ui, "−", false, true, pal)
+                            .on_hover_text("Zoom out (Ctrl+-)")
+                            .clicked()
+                        {
                             self.zoom_by(1.0 / 1.2);
                         }
                         let pct = format!("{}%", (self.zoom * 100.0).round() as u32);
-                        if ui.button(&pct).on_hover_text("Reset to 100%").clicked() {
+                        if flat_button(ui, &pct, false, true, pal)
+                            .on_hover_text("Reset to 100%")
+                            .clicked()
+                        {
                             self.zoom_mode = ZoomMode::Manual;
                             self.zoom = 1.0;
                         }
-                        if ui.button("+").on_hover_text("Zoom in (Ctrl++)").clicked() {
+                        if flat_button(ui, "+", false, true, pal)
+                            .on_hover_text("Zoom in (Ctrl++)")
+                            .clicked()
+                        {
                             self.zoom_by(1.2);
                         }
-                        if ui
-                            .selectable_label(self.zoom_mode == ZoomMode::FitWidth, "Fit Width")
-                            .clicked()
+                        if flat_button(
+                            ui,
+                            "fit width",
+                            self.zoom_mode == ZoomMode::FitWidth,
+                            true,
+                            pal,
+                        )
+                        .clicked()
                         {
                             self.zoom_mode = ZoomMode::FitWidth;
                         }
-                        if ui
-                            .selectable_label(self.zoom_mode == ZoomMode::FitPage, "Fit Page")
-                            .clicked()
+                        if flat_button(
+                            ui,
+                            "fit page",
+                            self.zoom_mode == ZoomMode::FitPage,
+                            true,
+                            pal,
+                        )
+                        .clicked()
                         {
                             self.zoom_mode = ZoomMode::FitPage;
                         }
                     }
 
                     if allow_text_toggle {
-                        ui.separator();
-                        if ui
-                            .selectable_label(
-                                self.text_mode,
-                                if self.text_mode {
-                                    "Page View"
-                                } else {
-                                    "Text View"
-                                },
-                            )
-                            .clicked()
-                        {
+                        ui.label(RichText::new("│").color(pal.surface_dim));
+                        if flat_button(ui, "text", self.text_mode, true, pal).clicked() {
                             self.text_mode = !self.text_mode;
                             if self.text_mode {
                                 self.ensure_text_extracted();
@@ -405,6 +406,9 @@ impl PagedDocViewer {
                     }
                 });
             });
+
+        let (div, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(div, 0.0, pal.surface_dim);
 
         // Handle Ctrl+Wheel / pinch zoom inside the viewer area.
         let hovered_rect = ui.available_rect_before_wrap();
@@ -421,22 +425,22 @@ impl PagedDocViewer {
 
         if let Some(err) = &self.meta_error {
             Frame::NONE
-                .fill(CANVAS_BG)
+                .fill(pal.bg)
                 .inner_margin(Margin::same(24))
                 .show(ui, |ui| {
-                    ui.colored_label(Color32::from_rgb(240, 128, 128), err);
+                    ui.colored_label(pal.red, err);
                 });
             return;
         }
 
         if self.loading_meta && self.pages.is_empty() {
             Frame::NONE
-                .fill(CANVAS_BG)
+                .fill(pal.bg)
                 .inner_margin(Margin::same(24))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Rendering document…");
+                        ui.label(RichText::new("Rendering document…").color(pal.overlay1));
                     });
                 });
             return;
@@ -445,7 +449,7 @@ impl PagedDocViewer {
         if self.text_mode {
             self.ensure_text_extracted();
             Frame::NONE
-                .fill(Color32::from_rgb(30, 30, 30))
+                .fill(pal.bg)
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
                     egui::ScrollArea::both()
@@ -455,17 +459,17 @@ impl PagedDocViewer {
                             None => {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
-                                    ui.label("Extracting text…");
+                                    ui.label(RichText::new("Extracting text…").color(pal.overlay1));
                                 });
                             }
                             Some(Err(err)) => {
-                                ui.colored_label(Color32::from_rgb(240, 128, 128), err);
+                                ui.colored_label(pal.red, err);
                             }
                             Some(Ok(text)) => {
                                 let mut buf = text.as_str();
                                 ui.add(
                                     egui::TextEdit::multiline(&mut buf)
-                                        .font(egui::FontId::monospace(13.5))
+                                        .font(FontId::monospace(13.0))
                                         .frame(false)
                                         .desired_width(ui.available_width()),
                                 );
@@ -476,9 +480,9 @@ impl PagedDocViewer {
         }
 
         if self.pages.is_empty() {
-            Frame::NONE.fill(CANVAS_BG).show(ui, |ui| {
+            Frame::NONE.fill(pal.bg).show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Empty document");
+                    ui.label(RichText::new("Empty document").color(pal.overlay0));
                 });
             });
             return;
@@ -500,7 +504,6 @@ impl PagedDocViewer {
             ZoomMode::Manual => {}
         }
 
-        // Layout every page in logical pixels.
         let pts_to_px = (96.0 / 72.0) * self.zoom;
         let mut page_rects: Vec<(f32, Vec2)> = Vec::with_capacity(self.pages.len());
         let mut max_w = viewport.x.max(200.0);
@@ -513,7 +516,6 @@ impl PagedDocViewer {
         }
         let total_height = (y + CANVAS_PAD).max(viewport.y);
 
-        // Compute target DPI tier for crisp GPU rendering without thrashing.
         let ppp = ui.ctx().pixels_per_point();
         let desired_dpi = (96.0 * self.zoom * ppp).clamp(96.0, 240.0);
         let dpi_tier = if desired_dpi <= 115.0 {
@@ -541,7 +543,7 @@ impl PagedDocViewer {
         let mut most_visible_page = self.current_page;
         let mut best_overlap = 0.0f32;
 
-        Frame::NONE.fill(CANVAS_BG).show(ui, |ui| {
+        Frame::NONE.fill(pal.bg).show(ui, |ui| {
             let output = scroll.show_viewport(ui, |ui, visible_rect| {
                 let (canvas_rect, resp) =
                     ui.allocate_exact_size(Vec2::new(max_w, total_height), Sense::drag());
@@ -585,9 +587,8 @@ impl PagedDocViewer {
                     let left = canvas_rect.min.x + ((max_w - page_size.x) * 0.5).max(CANVAS_PAD);
                     let rect =
                         Rect::from_min_size(Pos2::new(left, canvas_rect.min.y + page_y), page_size);
-                    // Drop shadow + crisp white paper background
-                    painter.rect_filled(rect.translate(Vec2::new(0.0, 3.0)), 2.0, PAGE_SHADOW);
-                    painter.rect_filled(rect, 2.0, Color32::WHITE);
+                    painter.rect_filled(rect.translate(Vec2::new(0.0, 2.0)), 1.0, PAGE_SHADOW);
+                    painter.rect_filled(rect, 1.0, Color32::WHITE);
 
                     if let Some(cached) = self.textures.get_mut(&page_num) {
                         cached.last_used = self.frame_tick;
@@ -602,14 +603,14 @@ impl PagedDocViewer {
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
                             format!("Loading page {page_num}…"),
-                            egui::FontId::proportional(14.0),
+                            FontId::monospace(13.0),
                             Color32::from_rgb(100, 105, 115),
                         );
                     }
                     painter.rect_stroke(
                         rect,
-                        2.0,
-                        Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 255, 255, 24)),
+                        1.0,
+                        Stroke::new(1.0, pal.surface_dim),
                         egui::StrokeKind::Outside,
                     );
                 }
@@ -619,14 +620,9 @@ impl PagedDocViewer {
 
         if most_visible_page != self.current_page {
             self.current_page = most_visible_page;
-            if !ui.memory(|m| m.focused().is_some()) {
-                self.page_jump_input = self.current_page.to_string();
-            } else {
-                self.page_jump_input = self.current_page.to_string();
-            }
+            self.page_jump_input = self.current_page.to_string();
         }
 
-        // Request visible pages first, then prefetch neighbors.
         for page_num in pages_to_request {
             self.request_page(page_num, dpi_tier);
         }
@@ -705,35 +701,40 @@ impl ImageViewer {
         self.zoom = 1.0;
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, pal: &CodePalette) {
         Frame::NONE
-            .fill(TOOLBAR_BG)
-            .inner_margin(Margin::symmetric(10, 5))
+            .fill(pal.panel_bg)
+            .inner_margin(Margin::symmetric(10, 4))
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    if ui.button("−").clicked() {
+                    if flat_button(ui, "−", false, true, pal).clicked() {
                         self.zoom_by(1.0 / 1.25);
                     }
                     let pct = format!("{}%", (self.zoom * 100.0).round() as u32);
-                    if ui.button(&pct).clicked() {
+                    if flat_button(ui, &pct, false, true, pal).clicked() {
                         self.fit = false;
                         self.zoom = 1.0;
                     }
-                    if ui.button("+").clicked() {
+                    if flat_button(ui, "+", false, true, pal).clicked() {
                         self.zoom_by(1.25);
                     }
-                    if ui.selectable_label(self.fit, "Fit").clicked() {
+                    if flat_button(ui, "fit", self.fit, true, pal).clicked() {
                         self.fit = true;
                     }
                     if let Some((w, h)) = self.dimensions {
-                        ui.separator();
+                        ui.label(RichText::new("│").color(pal.surface_dim));
                         ui.label(
-                            RichText::new(format!("{w} × {h}"))
-                                .color(Color32::from_rgb(160, 168, 180)),
+                            RichText::new(format!("{w}×{h}"))
+                                .font(FontId::monospace(11.5))
+                                .color(pal.overlay0),
                         );
                     }
                 });
             });
+
+        let (div, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(div, 0.0, pal.surface_dim);
 
         let hovered = ui.available_rect_before_wrap();
         if ui.rect_contains_pointer(hovered) {
@@ -748,22 +749,22 @@ impl ImageViewer {
 
         if let Some(err) = &self.error {
             Frame::NONE
-                .fill(CANVAS_BG)
+                .fill(pal.bg)
                 .inner_margin(Margin::same(24))
                 .show(ui, |ui| {
-                    ui.colored_label(Color32::from_rgb(240, 128, 128), err);
+                    ui.colored_label(pal.red, err);
                 });
             return;
         }
         let Some(texture) = &self.texture else {
             Frame::NONE
-                .fill(CANVAS_BG)
+                .fill(pal.bg)
                 .inner_margin(Margin::same(24))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         if self.loading {
                             ui.spinner();
-                            ui.label("Loading image…");
+                            ui.label(RichText::new("Loading image…").color(pal.overlay1));
                         }
                     });
                 });
@@ -786,7 +787,7 @@ impl ImageViewer {
             (display_size.y + 32.0).max(viewport.y),
         );
 
-        Frame::NONE.fill(CANVAS_BG).show(ui, |ui| {
+        Frame::NONE.fill(pal.bg).show(ui, |ui| {
             let out = egui::ScrollArea::both()
                 .id_salt("img-scroll")
                 .auto_shrink([false, false])
@@ -846,7 +847,6 @@ fn read_pdf_metadata(path: &Path) -> io::Result<Vec<(f32, f32)>> {
     if page_count == 0 {
         return Err(io::Error::other("Could not read PDF page count"));
     }
-    // For modest PDFs, query per-page sizes in one fast pdfinfo call for accurate mixed orientations.
     if page_count <= 200 {
         if let Ok(all) = Command::new("pdfinfo")
             .args(["-f", "1", "-l", &page_count.to_string()])
@@ -858,7 +858,6 @@ fn read_pdf_metadata(path: &Path) -> io::Result<Vec<(f32, f32)>> {
                 let mut sizes = vec![default_size; page_count as usize];
                 for line in String::from_utf8_lossy(&all.stdout).lines() {
                     if let Some(rest) = line.strip_prefix("Page ") {
-                        // Format: "Page    1 size: 612 x 792 pts (letter)"
                         let mut iter = rest.split_whitespace();
                         if let (Some(num), Some("size:"), Some(w), Some("x"), Some(h)) = (
                             iter.next(),
@@ -943,7 +942,6 @@ fn decode_image(path: &Path) -> io::Result<(ColorImage, u32, u32)> {
     let mut img = image::DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
     img.apply_orientation(orientation);
     let (w, h) = (img.width(), img.height());
-    // Cap GPU texture upload to 4096px max edge to respect WebGL2/downlevel GPU limits.
     if w > 4096 || h > 4096 {
         img = img.resize(4096, 4096, image::imageops::FilterType::Triangle);
     }

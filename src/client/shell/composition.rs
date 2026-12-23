@@ -181,6 +181,7 @@ impl ClientShellState {
                 layout.pane_surface.height,
             ),
             has_overlay: true,
+            palette: (&self.config.palette).into(),
             ..Default::default()
         });
         FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
@@ -822,6 +823,7 @@ impl ClientShellState {
                         || self.mode != ClientShellMode::Terminal
                         || self.hits.popup.is_some(),
                     is_legacy_code_tab,
+                    palette: (&self.config.palette).into(),
                 });
             }
         }

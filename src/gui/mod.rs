@@ -376,7 +376,9 @@ impl App {
                 let raw_input = egui_winit.take_egui_input(&window);
                 let mut still_visible = true;
                 let full_output = self.egui_ctx.run(raw_input, |ctx| {
-                    still_visible = self.code_view.show(ctx, &self.shell_context, pane_rect);
+                    still_visible =
+                        self.code_view
+                            .show(ctx, &self.shell_context, &self.theme, pane_rect);
                 });
                 egui_winit.handle_platform_output(&window, full_output.platform_output);
                 if !still_visible {

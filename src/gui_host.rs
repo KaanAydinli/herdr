@@ -40,6 +40,93 @@ pub(crate) struct Preview {
     pub(crate) layers: Vec<PreviewLayer>,
 }
 
+/// Theme color passed from the client shell palette to the native GUI host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum GuiColor {
+    #[default]
+    Reset,
+    Indexed(u8),
+    Rgb(u8, u8, u8),
+}
+
+impl From<ratatui::style::Color> for GuiColor {
+    fn from(color: ratatui::style::Color) -> Self {
+        use ratatui::style::Color;
+        match color {
+            Color::Reset => Self::Reset,
+            Color::Black => Self::Indexed(0),
+            Color::Red => Self::Indexed(1),
+            Color::Green => Self::Indexed(2),
+            Color::Yellow => Self::Indexed(3),
+            Color::Blue => Self::Indexed(4),
+            Color::Magenta => Self::Indexed(5),
+            Color::Cyan => Self::Indexed(6),
+            Color::Gray => Self::Indexed(7),
+            Color::DarkGray => Self::Indexed(8),
+            Color::LightRed => Self::Indexed(9),
+            Color::LightGreen => Self::Indexed(10),
+            Color::LightYellow => Self::Indexed(11),
+            Color::LightBlue => Self::Indexed(12),
+            Color::LightMagenta => Self::Indexed(13),
+            Color::LightCyan => Self::Indexed(14),
+            Color::White => Self::Indexed(15),
+            Color::Indexed(idx) => Self::Indexed(idx),
+            Color::Rgb(r, g, b) => Self::Rgb(r, g, b),
+        }
+    }
+}
+
+/// Herdr's active shell palette forwarded to the native GUI Code view so its
+/// chrome, sidebar, tabs, and surfaces match the workspace sidebar & git graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShellPalette {
+    pub(crate) accent: GuiColor,
+    pub(crate) accent_fg: GuiColor,
+    pub(crate) panel_bg: GuiColor,
+    pub(crate) sidebar_bg: GuiColor,
+    pub(crate) active_row_bg: GuiColor,
+    pub(crate) selection_bg: GuiColor,
+    pub(crate) surface0: GuiColor,
+    pub(crate) surface1: GuiColor,
+    pub(crate) surface_dim: GuiColor,
+    pub(crate) overlay0: GuiColor,
+    pub(crate) overlay1: GuiColor,
+    pub(crate) text: GuiColor,
+    pub(crate) subtext0: GuiColor,
+    pub(crate) mauve: GuiColor,
+    pub(crate) green: GuiColor,
+    pub(crate) yellow: GuiColor,
+    pub(crate) red: GuiColor,
+    pub(crate) blue: GuiColor,
+    pub(crate) teal: GuiColor,
+}
+
+impl From<&crate::app::state::Palette> for ShellPalette {
+    fn from(p: &crate::app::state::Palette) -> Self {
+        Self {
+            accent: p.accent.into(),
+            accent_fg: p.accent_foreground().into(),
+            panel_bg: p.panel_bg.into(),
+            sidebar_bg: p.sidebar_bg.into(),
+            active_row_bg: p.active_row_bg.into(),
+            selection_bg: p.selection_bg.into(),
+            surface0: p.surface0.into(),
+            surface1: p.surface1.into(),
+            surface_dim: p.surface_dim.into(),
+            overlay0: p.overlay0.into(),
+            overlay1: p.overlay1.into(),
+            text: p.text.into(),
+            subtext0: p.subtext0.into(),
+            mauve: p.mauve.into(),
+            green: p.green.into(),
+            yellow: p.yellow.into(),
+            red: p.red.into(),
+            blue: p.blue.into(),
+            teal: p.teal.into(),
+        }
+    }
+}
+
 /// Shell layout and active-tab context synced to the native GUI host.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ShellContext {
@@ -57,6 +144,7 @@ pub(crate) struct ShellContext {
     pub(crate) has_overlay: bool,
     /// True when the active tab is a legacy server-spawned "Code" tab.
     pub(crate) is_legacy_code_tab: bool,
+    pub(crate) palette: ShellPalette,
 }
 
 /// Request from the shell UI to open the native GUI Code view for a tab.

@@ -1,9 +1,4 @@
-//! Rich native Markdown renderer for the GUI Code view.
-//!
-//! Uses `pulldown-cmark` to render headings, rich inline text (bold, italic,
-//! strikethrough, inline code pills, links), syntax-highlighted fenced code
-//! blocks, bullet/numbered/task lists, blockquotes, tables, and rules using
-//! proportional and monospace fonts directly on the GPU.
+//! Rich native Markdown renderer styled with Herdr's active palette.
 
 use egui::text::LayoutJob;
 use egui::{Color32, FontFamily, FontId, Frame, Margin, RichText, Stroke, TextFormat, Ui};
@@ -11,15 +6,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 
 use crate::editor::highlight::highlight_text_by_extension;
 
-const TEXT_COLOR: Color32 = Color32::from_rgb(216, 220, 226);
-const MUTED_COLOR: Color32 = Color32::from_rgb(150, 158, 170);
-const HEADING_COLOR: Color32 = Color32::from_rgb(240, 244, 250);
-const LINK_COLOR: Color32 = Color32::from_rgb(97, 175, 239);
-const CODE_BG: Color32 = Color32::from_rgb(38, 41, 48);
-const CODE_FG: Color32 = Color32::from_rgb(229, 192, 123);
-const BLOCK_BG: Color32 = Color32::from_rgb(24, 26, 31);
-const BORDER_COLOR: Color32 = Color32::from_rgb(60, 66, 78);
-const QUOTE_ACCENT: Color32 = Color32::from_rgb(76, 148, 224);
+use super::palette::{flat_button, CodePalette};
 
 #[derive(Clone)]
 struct InlineRun {
@@ -57,7 +44,6 @@ enum Block {
     Rule,
 }
 
-/// Cached parsed representation so scrolling re-renders at 60fps with zero re-parsing.
 pub(crate) struct ParsedMarkdown {
     source_hash: u64,
     blocks: Vec<Block>,
@@ -80,21 +66,22 @@ impl ParsedMarkdown {
         }
     }
 
-    pub(crate) fn show(&self, ui: &mut Ui, base_font_size: f32) {
-        let max_width = ui.available_width().clamp(320.0, 920.0);
-        let left_margin = ((ui.available_width() - max_width) * 0.5).max(16.0);
+    pub(crate) fn show(&self, ui: &mut Ui, base_font_size: f32, pal: &CodePalette) {
+        let avail = ui.available_width().max(240.0);
+        let max_width = (avail - 40.0).clamp(220.0, 900.0);
+        let left_margin = ((avail - max_width) * 0.5).clamp(16.0, 120.0);
         Frame::NONE
             .inner_margin(Margin {
                 left: left_margin as i8,
-                right: 24,
-                top: 20,
+                right: 20,
+                top: 18,
                 bottom: 40,
             })
             .show(ui, |ui| {
                 ui.set_max_width(max_width);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 for (idx, block) in self.blocks.iter().enumerate() {
-                    render_block(ui, idx, block, base_font_size);
+                    render_block(ui, idx, block, base_font_size, pal);
                 }
             });
     }
@@ -127,7 +114,6 @@ fn parse_blocks(source: &str) -> Vec<Block> {
     let mut in_list_item = false;
     let mut list_item_bullet = String::new();
 
-    // Table state
     let mut in_table = false;
     let mut in_table_head = false;
     let mut table_headers: Vec<Vec<InlineRun>> = Vec::new();
@@ -272,12 +258,8 @@ fn parse_blocks(source: &str) -> Vec<Block> {
                 in_table_head = false;
                 table_headers = std::mem::take(&mut current_row);
             }
-            Event::Start(Tag::TableRow) => {
-                current_row.clear();
-            }
-            Event::End(TagEnd::TableRow) => {
-                table_rows.push(std::mem::take(&mut current_row));
-            }
+            Event::Start(Tag::TableRow) => current_row.clear(),
+            Event::End(TagEnd::TableRow) => table_rows.push(std::mem::take(&mut current_row)),
             Event::Start(Tag::TableCell) => {
                 in_cell = true;
                 runs.clear();
@@ -350,16 +332,13 @@ fn build_layout_job(
     font_size: f32,
     default_color: Color32,
     force_bold: bool,
+    pal: &CodePalette,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     for run in runs {
-        let mut format = TextFormat {
+        let format = TextFormat {
             font_id: FontId::new(
-                if run.code {
-                    font_size * 0.92
-                } else {
-                    font_size
-                },
+                if run.code { font_size * 0.9 } else { font_size },
                 if run.code {
                     FontFamily::Monospace
                 } else {
@@ -367,36 +346,32 @@ fn build_layout_job(
                 },
             ),
             color: if run.code {
-                CODE_FG
+                pal.yellow
             } else if run.link {
-                LINK_COLOR
+                pal.accent
             } else if run.bold || force_bold {
-                HEADING_COLOR
+                pal.text
             } else {
                 default_color
             },
             background: if run.code {
-                CODE_BG
+                pal.surface0
             } else {
                 Color32::TRANSPARENT
             },
             italics: run.italic,
             underline: if run.link {
-                Stroke::new(1.0, LINK_COLOR)
+                Stroke::new(1.0, pal.accent)
             } else {
                 Stroke::NONE
             },
             strikethrough: if run.strike {
-                Stroke::new(1.0, MUTED_COLOR)
+                Stroke::new(1.0, pal.overlay0)
             } else {
                 Stroke::NONE
             },
             ..Default::default()
         };
-        if run.bold || force_bold {
-            // Slight size bump + bright color gives clear bold visual weight even without a separate bold proportional font.
-            format.color = if run.link { LINK_COLOR } else { HEADING_COLOR };
-        }
         let text = if run.code {
             format!(" {} ", run.text)
         } else {
@@ -407,44 +382,49 @@ fn build_layout_job(
     job
 }
 
-fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32) {
+fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32, pal: &CodePalette) {
     match block {
         Block::Heading { level, runs } => {
             let scale = match level {
-                1 => 1.75,
-                2 => 1.45,
-                3 => 1.22,
-                4 => 1.08,
+                1 => 1.65,
+                2 => 1.38,
+                3 => 1.18,
+                4 => 1.06,
                 _ => 1.0,
             };
             if idx > 0 {
-                ui.add_space(if *level <= 2 { 10.0 } else { 6.0 });
+                ui.add_space(if *level <= 2 { 10.0 } else { 5.0 });
             }
-            let job = build_layout_job(runs, base * scale, HEADING_COLOR, true);
+            let color = if *level == 1 { pal.accent } else { pal.text };
+            let job = build_layout_job(runs, base * scale, color, true, pal);
             ui.add(egui::Label::new(job).selectable(true).wrap());
             if *level <= 2 {
-                ui.separator();
+                let (rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(rect, 0.0, pal.surface_dim);
             }
         }
         Block::Paragraph { runs, quote_depth } => {
             if *quote_depth > 0 {
-                let indent = (*quote_depth as f32) * 12.0;
+                let indent = (*quote_depth as f32) * 10.0;
                 Frame::NONE
-                    .fill(Color32::from_rgb(28, 32, 39))
+                    .fill(pal.panel_bg)
                     .inner_margin(Margin {
                         left: (indent as i8).saturating_add(10),
                         right: 12,
                         top: 6,
                         bottom: 6,
                     })
-                    .stroke(Stroke::new(1.0, QUOTE_ACCENT))
-                    .corner_radius(3.0)
+                    .stroke(Stroke::new(1.0, pal.surface_dim))
+                    .corner_radius(2.0)
                     .show(ui, |ui| {
-                        let job = build_layout_job(runs, base, MUTED_COLOR, false);
+                        let job = build_layout_job(runs, base, pal.subtext0, false, pal);
                         ui.add(egui::Label::new(job).selectable(true).wrap());
                     });
             } else {
-                let job = build_layout_job(runs, base, TEXT_COLOR, false);
+                let job = build_layout_job(runs, base, pal.subtext0, false, pal);
                 ui.add(egui::Label::new(job).selectable(true).wrap());
             }
         }
@@ -454,31 +434,30 @@ fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32) {
             runs,
         } => {
             ui.horizontal_top(|ui| {
-                ui.add_space((*depth as f32) * 18.0 + 4.0);
-                ui.label(RichText::new(bullet).size(base).color(QUOTE_ACCENT));
-                let job = build_layout_job(runs, base, TEXT_COLOR, false);
+                ui.add_space((*depth as f32) * 16.0 + 4.0);
+                ui.label(RichText::new(bullet).size(base).color(pal.accent));
+                let job = build_layout_job(runs, base, pal.subtext0, false, pal);
                 ui.add(egui::Label::new(job).selectable(true).wrap());
             });
         }
         Block::CodeBlock { lang, code } => {
             Frame::NONE
-                .fill(BLOCK_BG)
-                .stroke(Stroke::new(1.0, BORDER_COLOR))
-                .corner_radius(5.0)
-                .inner_margin(Margin::symmetric(12, 10))
+                .fill(pal.panel_bg)
+                .stroke(Stroke::new(1.0, pal.surface_dim))
+                .corner_radius(2.0)
+                .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
                         if !lang.is_empty() {
                             ui.label(
                                 RichText::new(lang)
-                                    .size(base * 0.8)
-                                    .monospace()
-                                    .color(MUTED_COLOR),
+                                    .font(FontId::monospace(base * 0.8))
+                                    .color(pal.overlay0),
                             );
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Copy").clicked() {
+                            if flat_button(ui, "copy", false, true, pal).clicked() {
                                 ui.ctx().copy_text(code.clone());
                             }
                         });
@@ -489,17 +468,15 @@ fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32) {
                     let highlighted = highlight_text_by_extension(lang, code);
                     for (line_idx, segs) in highlighted.iter().enumerate() {
                         if line_idx > 0 {
-                            job.append("\n", 0.0, TextFormat::simple(font.clone(), TEXT_COLOR));
+                            job.append("\n", 0.0, TextFormat::simple(font.clone(), pal.text));
                         }
                         for (seg, rgb) in segs {
-                            job.append(
-                                seg,
-                                0.0,
-                                TextFormat::simple(
-                                    font.clone(),
-                                    Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-                                ),
-                            );
+                            let color = if *rgb == [204, 204, 204] {
+                                pal.text
+                            } else {
+                                Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+                            };
+                            job.append(seg, 0.0, TextFormat::simple(font.clone(), color));
                         }
                     }
                     egui::ScrollArea::horizontal()
@@ -511,9 +488,9 @@ fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32) {
         }
         Block::Table { headers, rows } => {
             Frame::NONE
-                .fill(BLOCK_BG)
-                .stroke(Stroke::new(1.0, BORDER_COLOR))
-                .corner_radius(4.0)
+                .fill(pal.panel_bg)
+                .stroke(Stroke::new(1.0, pal.surface_dim))
+                .corner_radius(2.0)
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
                     egui::ScrollArea::horizontal()
@@ -528,8 +505,9 @@ fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32) {
                                             let job = build_layout_job(
                                                 cell,
                                                 base * 0.95,
-                                                HEADING_COLOR,
+                                                pal.text,
                                                 true,
+                                                pal,
                                             );
                                             ui.add(egui::Label::new(job).selectable(true).wrap());
                                         }
@@ -540,8 +518,9 @@ fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32) {
                                             let job = build_layout_job(
                                                 cell,
                                                 base * 0.95,
-                                                TEXT_COLOR,
+                                                pal.subtext0,
                                                 false,
+                                                pal,
                                             );
                                             ui.add(egui::Label::new(job).selectable(true).wrap());
                                         }
@@ -553,7 +532,9 @@ fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32) {
         }
         Block::Rule => {
             ui.add_space(4.0);
-            ui.separator();
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, pal.surface_dim);
             ui.add_space(4.0);
         }
     }
