@@ -76,17 +76,18 @@ impl ParsedMarkdown {
 
     pub(crate) fn show(&self, ui: &mut Ui, base_font_size: f32, pal: &CodePalette) {
         let avail = ui.available_width().max(260.0);
-        let max_width = (avail - 48.0).clamp(240.0, 960.0);
-        let left_margin = ((avail - max_width) * 0.5).clamp(20.0, 120.0);
+        let pad_x = 24.0;
+        let content_width = (avail - pad_x * 2.0).max(220.0);
         Frame::NONE
             .inner_margin(Margin {
-                left: left_margin as i8,
-                right: 24,
+                left: pad_x as i8,
+                right: pad_x as i8,
                 top: 20,
                 bottom: 48,
             })
             .show(ui, |ui| {
-                ui.set_max_width(max_width);
+                ui.set_min_width(content_width);
+                ui.set_max_width(content_width);
                 render_blocks(ui, &self.blocks, base_font_size, pal, 0);
             });
     }
@@ -482,7 +483,7 @@ fn build_layout_job(
                 family,
             ),
             color: if run.code {
-                pal.green
+                Color32::from_rgb(0xCE, 0x91, 0x78)
             } else if run.link.is_some() {
                 pal.accent
             } else if is_bold {
@@ -658,52 +659,7 @@ fn render_blocks(ui: &mut Ui, blocks: &[Block], base: f32, pal: &CodePalette, sa
                     });
             }
             Block::Table { headers, rows } => {
-                Frame::NONE
-                    .fill(pal.panel_bg)
-                    .stroke(Stroke::new(1.0, pal.surface_dim))
-                    .corner_radius(CornerRadius::same(2))
-                    .inner_margin(Margin::same(8))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::horizontal()
-                            .id_salt(("md-table", id))
-                            .show(ui, |ui| {
-                                egui::Grid::new(("md-table-grid", id))
-                                    .striped(true)
-                                    .spacing([18.0, 7.0])
-                                    .show(ui, |ui| {
-                                        if !headers.is_empty() {
-                                            for cell in headers {
-                                                let job = build_layout_job(
-                                                    cell,
-                                                    base * 0.94,
-                                                    pal.tab_active_bg,
-                                                    true,
-                                                    pal,
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(job).selectable(true).wrap(),
-                                                );
-                                            }
-                                            ui.end_row();
-                                        }
-                                        for row in rows {
-                                            for cell in row {
-                                                let job = build_layout_job(
-                                                    cell,
-                                                    base * 0.94,
-                                                    pal.text,
-                                                    false,
-                                                    pal,
-                                                );
-                                                ui.add(
-                                                    egui::Label::new(job).selectable(true).wrap(),
-                                                );
-                                            }
-                                            ui.end_row();
-                                        }
-                                    });
-                            });
-                    });
+                render_table(ui, id, headers, rows, base, pal);
             }
             Block::Rule => {
                 ui.add_space(4.0);
@@ -718,4 +674,151 @@ fn render_blocks(ui: &mut Ui, blocks: &[Block], base: f32, pal: &CodePalette, sa
             }
         }
     }
+}
+
+fn cell_plain_len(runs: &[InlineRun]) -> usize {
+    runs.iter().map(|r| r.text.chars().count()).sum()
+}
+
+/// Renders a full-width Markdown table stretching across the view up to the sidebar,
+/// distributing column widths proportionally to content so cells stay spacious and readable.
+fn render_table(
+    ui: &mut Ui,
+    id: usize,
+    headers: &[Vec<InlineRun>],
+    rows: &[Vec<Vec<InlineRun>>],
+    base: f32,
+    pal: &CodePalette,
+) {
+    let col_count = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    if col_count == 0 {
+        return;
+    }
+
+    // Weight each column by its natural text length (clamped so one giant description
+    // column doesn't starve short numeric/label columns, and short columns stay comfy).
+    let mut weights = vec![6.0f32; col_count];
+    for (col, cell) in headers.iter().enumerate() {
+        weights[col] = weights[col].max((cell_plain_len(cell) as f32).clamp(6.0, 32.0));
+    }
+    for row in rows {
+        for (col, cell) in row.iter().enumerate() {
+            let len = (cell_plain_len(cell) as f32).clamp(6.0, 48.0);
+            weights[col] = weights[col].max(len);
+        }
+    }
+
+    let avail_w = ui.available_width().max(260.0);
+    let min_col_w = 110.0f32;
+    let total_w = avail_w.max(col_count as f32 * min_col_w);
+    let weight_sum: f32 = weights.iter().sum::<f32>().max(1.0);
+    let mut col_widths: Vec<f32> = weights
+        .iter()
+        .map(|w| (total_w * (w / weight_sum)).max(min_col_w))
+        .collect();
+    // Normalize so columns sum cleanly to `total_w` when they fit in the viewport.
+    let current_sum: f32 = col_widths.iter().sum();
+    if current_sum > 0.0 && current_sum <= total_w + 1.0 {
+        let scale = total_w / current_sum;
+        for w in &mut col_widths {
+            *w *= scale;
+        }
+    }
+    let table_w: f32 = col_widths.iter().sum();
+
+    let cell_font = base * 0.94;
+    let pad_x = 14.0f32;
+    let pad_y = 9.0f32;
+
+    let draw_row = |ui: &mut Ui, cells: &[Vec<InlineRun>], is_header: bool, row_idx: usize| {
+        let bg = if is_header {
+            pal.surface0
+        } else if row_idx % 2 == 1 {
+            pal.panel_bg
+        } else {
+            pal.bg
+        };
+        let fg = if is_header {
+            pal.tab_active_bg
+        } else {
+            pal.text
+        };
+
+        // Pre-layout every cell to determine the exact uniform row height.
+        let mut max_h = cell_font * 1.35;
+        for (col, &col_w) in col_widths.iter().enumerate() {
+            let inner_w = (col_w - pad_x * 2.0).max(24.0);
+            let mut job = cells
+                .get(col)
+                .map(|runs| build_layout_job(runs, cell_font, fg, is_header, pal))
+                .unwrap_or_default();
+            job.wrap.max_width = inner_w;
+            let galley = ui.fonts(|f| f.layout_job(job));
+            max_h = max_h.max(galley.size().y);
+        }
+        let row_h = max_h + pad_y * 2.0;
+
+        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(table_w, row_h), Sense::hover());
+        ui.painter().rect_filled(row_rect, CornerRadius::ZERO, bg);
+
+        let mut x = row_rect.min.x;
+        for (col, &col_w) in col_widths.iter().enumerate() {
+            if col > 0 {
+                ui.painter().line_segment(
+                    [Pos2::new(x, row_rect.min.y), Pos2::new(x, row_rect.max.y)],
+                    Stroke::new(1.0, pal.surface_dim),
+                );
+            }
+            let cell_rect = Rect::from_min_size(
+                Pos2::new(x + pad_x, row_rect.min.y + pad_y),
+                Vec2::new((col_w - pad_x * 2.0).max(24.0), max_h),
+            );
+            let mut child_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(cell_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            if let Some(runs) = cells.get(col) {
+                let job = build_layout_job(runs, cell_font, fg, is_header, pal);
+                child_ui.add(egui::Label::new(job).selectable(true).wrap());
+            }
+            x += col_w;
+        }
+        // Bottom row divider
+        let div_color = if is_header {
+            pal.surface1
+        } else {
+            pal.surface_dim
+        };
+        ui.painter().line_segment(
+            [
+                Pos2::new(row_rect.min.x, row_rect.max.y),
+                Pos2::new(row_rect.max.x, row_rect.max.y),
+            ],
+            Stroke::new(1.0, div_color),
+        );
+    };
+
+    Frame::NONE
+        .fill(pal.bg)
+        .stroke(Stroke::new(1.0, pal.surface_dim))
+        .corner_radius(CornerRadius::same(2))
+        .inner_margin(Margin::ZERO)
+        .show(ui, |ui| {
+            ui.set_min_width(avail_w);
+            egui::ScrollArea::horizontal()
+                .id_salt(("md-table", id))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if !headers.is_empty() {
+                        draw_row(ui, headers, true, 0);
+                    }
+                    for (idx, row) in rows.iter().enumerate() {
+                        draw_row(ui, row, false, idx);
+                    }
+                });
+        });
 }

@@ -151,123 +151,123 @@ pub(crate) struct StyledSegment {
 static GUI_THEME: LazyLock<Theme> = LazyLock::new(|| {
     use syntect::highlighting::FontStyle;
     let mut theme = Theme::default();
-    // Catppuccin Mocha–harmonized syntax theme with complete scope coverage
+    // VS Code Dark Modern / Dark+ syntax theme with complete scope coverage
     // across Markdown, Rust, Python, JS/TS, JSON, YAML, TOML, Shell, C/C++, HTML, CSS.
     theme.settings.foreground = Some(Rgb {
-        r: 205,
-        g: 214,
-        b: 244,
+        r: 212,
+        g: 212,
+        b: 212,
         a: 255,
     });
     let rules: &[(&str, &str, Option<FontStyle>)] = &[
         // Comments
         (
             "comment, punctuation.definition.comment",
-            "#7f849c",
+            "#6A9955",
             Some(FontStyle::ITALIC),
         ),
         // Strings & escapes
         (
-            "string, string.quoted, string.template, string.interpolated, string.unquoted.plain",
-            "#a6e3a1",
+            "string, string.quoted, string.template, string.interpolated, string.unquoted.plain, string.value, meta.embedded.assembly",
+            "#CE9178",
             None,
         ),
+        ("constant.character.escape", "#D7BA7D", None),
+        ("string.regexp, constant.regexp", "#D16969", None),
+        // Numbers & numeric units
         (
-            "constant.character.escape, string.regexp, constant.regexp",
-            "#f5c2e7",
+            "constant.numeric, keyword.other.unit",
+            "#B5CEA8",
             None,
         ),
-        // Numbers, booleans, language constants
+        // Language constants (true, false, null, None) & storage/type declarations (fn, def, let, class, struct)
         (
-            "constant.numeric, constant.language, constant.other, variable.other.enummember, variable.other.constant",
-            "#fab387",
+            "constant.language, constant.character, storage, storage.type, storage.modifier, keyword, keyword.other, keyword.operator.logical, keyword.operator.wordlike, keyword.operator.new, keyword.operator.expression, keyword.operator.cast, keyword.operator.sizeof, keyword.operator.alignof, keyword.operator.instanceof, variable.language, entity.name.tag, meta.preprocessor, entity.name.function.preprocessor",
+            "#569CD6",
             None,
         ),
-        // Keywords & control flow
+        // Control-flow keywords (if, else, for, while, return, match, import, from, async, await, try, except)
         (
-            "keyword, keyword.control, keyword.other, storage, storage.type, storage.modifier, keyword.operator.logical, keyword.operator.wordlike, keyword.operator.new, keyword.operator.expression",
-            "#cba6f7",
+            "keyword.control, keyword.other.using, keyword.other.directive.using, keyword.other.import, keyword.control.import",
+            "#C586C0",
             None,
         ),
         // Operators & punctuation
-        ("keyword.operator, punctuation.separator, punctuation.accessor", "#89dceb", None),
-        // Functions & methods & macros
+        ("keyword.operator, punctuation.accessor", "#D4D4D4", None),
+        // Functions, methods, macros
         (
-            "entity.name.function, support.function, meta.function-call, variable.function, support.macro, entity.name.macro",
-            "#89b4fa",
+            "entity.name.function, support.function, meta.function-call, variable.function, support.macro, entity.name.macro, entity.name.operator.custom-literal",
+            "#DCDCAA",
             None,
         ),
-        // Types, classes, structs, enums, traits, namespaces
+        // Types, classes, structs, enums, traits, interfaces, namespaces
         (
-            "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.interface, entity.name.namespace, support.type, support.class, entity.other.inherited-class",
-            "#f9e2af",
+            "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.interface, entity.name.namespace, support.type, support.class, entity.other.inherited-class, meta.type.cast.expr, meta.type.new.expr",
+            "#4EC9B0",
             None,
         ),
-        // Parameters & self/this
-        ("variable.parameter", "#eba0ac", Some(FontStyle::ITALIC)),
-        ("variable.language", "#f38ba8", Some(FontStyle::ITALIC)),
-        // Properties, keys, JSON/YAML/TOML/HTML attributes
+        // Variables, parameters, JSON/YAML/TOML/dict keys, HTML attributes, properties
         (
-            "support.type.property-name, meta.object-literal.key, entity.name.tag.yaml, entity.other.attribute-name, meta.structure.dictionary.key, variable.other.property, variable.other.member, meta.mapping.key",
-            "#89b4fa",
+            "variable, variable.parameter, meta.definition.variable.name, support.variable, entity.name.variable, support.type.property-name, meta.object-literal.key, entity.name.tag.yaml, entity.other.attribute-name, meta.structure.dictionary.key, variable.other.property, variable.other.member, meta.mapping.key",
+            "#9CDCFE",
             None,
         ),
-        // HTML / XML / CSS tags
-        ("entity.name.tag", "#f38ba8", None),
-        // Preprocessor / attributes / decorators
+        // Constants & enum members
         (
-            "meta.preprocessor, entity.name.function.preprocessor, meta.annotation, meta.decorator, punctuation.definition.annotation",
-            "#f9e2af",
+            "variable.other.constant, variable.other.enummember, constant.other",
+            "#4FC1FF",
+            None,
+        ),
+        // CSS selectors & tags / decorators / annotations
+        (
+            "entity.name.tag.css, entity.other.attribute-name.class.css, entity.other.attribute-name.id.css, meta.annotation, meta.decorator, punctuation.definition.annotation",
+            "#D7BA7D",
             None,
         ),
         // Invalid / errors
-        ("invalid, invalid.illegal", "#f38ba8", None),
+        ("invalid, invalid.illegal", "#F44747", None),
         // Diff
-        ("markup.inserted, meta.diff.header.to-file", "#a6e3a1", None),
-        ("markup.deleted, meta.diff.header.from-file", "#f38ba8", None),
-        ("markup.changed, meta.diff.range", "#89b4fa", None),
-        // Markdown source highlighting (complete scope coverage)
+        ("markup.inserted, meta.diff.header.to-file", "#B5CEA8", None),
+        ("markup.deleted, meta.diff.header.from-file", "#CE9178", None),
+        ("markup.changed, meta.diff.header, meta.diff.range", "#569CD6", None),
+        // Markdown source highlighting (VS Code Dark+)
         (
             "markup.heading, entity.name.section.markdown, punctuation.definition.heading.markdown",
-            "#89b4fa",
+            "#569CD6",
             Some(FontStyle::BOLD),
         ),
         (
             "markup.bold, punctuation.definition.bold.markdown",
-            "#f38ba8",
+            "#569CD6",
             Some(FontStyle::BOLD),
         ),
         (
             "markup.italic, punctuation.definition.italic.markdown",
-            "#cba6f7",
+            "#C586C0",
             Some(FontStyle::ITALIC),
         ),
-        (
-            "markup.strikethrough",
-            "#7f849c",
-            None,
-        ),
+        ("markup.strikethrough", "#808080", None),
         (
             "markup.raw, markup.inline.raw, markup.fenced_code, punctuation.definition.raw.markdown",
-            "#a6e3a1",
+            "#CE9178",
             None,
         ),
         (
             "markup.underline.link, meta.link, string.other.link.title.markdown, string.other.link.description.markdown",
-            "#74c7ec",
+            "#9CDCFE",
             None,
         ),
         (
             "markup.quote, punctuation.definition.quote.begin.markdown",
-            "#94e2d5",
+            "#6A9955",
             Some(FontStyle::ITALIC),
         ),
         (
             "markup.list, punctuation.definition.list.begin.markdown, punctuation.definition.list_item.markdown",
-            "#fab387",
+            "#6796E6",
             None,
         ),
-        ("meta.separator.markdown", "#6c7086", None),
+        ("meta.separator.markdown", "#808080", None),
     ];
 
     for &(selector, hex, font_style) in rules {
@@ -330,7 +330,7 @@ fn canonical_syntax_ext<'a>(ext_or_name: &'a str) -> &'a str {
 pub(crate) fn highlight_styled_lines(ext_or_name: &str, text: &str) -> Vec<Vec<StyledSegment>> {
     use syntect::highlighting::FontStyle;
     let mapped = canonical_syntax_ext(ext_or_name);
-    let default_rgb = [205, 214, 244];
+    let default_rgb = [212, 212, 212];
     let plain = || {
         text.split('\n')
             .map(|line| {
