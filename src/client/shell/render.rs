@@ -284,6 +284,7 @@ pub(super) fn render_shell(
                     rest,
                     snapshot,
                     config,
+                    state.active_endpoint_id,
                     state
                         .selected_workspace_id
                         .filter(|target| &target.endpoint_id == state.active_endpoint_id)
@@ -318,6 +319,7 @@ pub(super) fn render_shell(
                 layout.sidebar,
                 snapshot,
                 config,
+                state.active_endpoint_id,
                 state
                     .selected_workspace_id
                     .map(|target| target.workspace_id.as_str()),

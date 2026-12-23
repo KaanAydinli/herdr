@@ -166,6 +166,23 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
+        crate::gui_host::sync_shell_context(crate::gui_host::ShellContext {
+            endpoint_id: self.active_endpoint_id.storage_key(),
+            endpoint_label: self.active_endpoint_label().to_owned(),
+            ssh_target: self
+                .endpoints
+                .iter()
+                .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+                .and_then(|endpoint| endpoint.ssh_target.clone()),
+            pane_rect: (
+                layout.pane_surface.x,
+                layout.pane_surface.y,
+                layout.pane_surface.width,
+                layout.pane_surface.height,
+            ),
+            has_overlay: true,
+            ..Default::default()
+        });
         FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
     }
 
@@ -664,11 +681,13 @@ impl ClientShellState {
         if let Some(bar) = mode_bar {
             occlusion.cover(bar);
         }
+        let mut overlay_area: Option<Rect> = None;
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;
             let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {
                 let rendered =
                     render::render_context_menu(&mut composed, menu, &self.config.palette)?;
+                overlay_area = Some(rendered.area);
                 occlusion.cover(rendered.area);
                 self.hits.context_menu_rows = rendered.menu_rows;
                 None
@@ -680,6 +699,7 @@ impl ClientShellState {
                     snapshot,
                     &self.config.palette,
                 )?;
+                overlay_area = Some(rendered.area);
                 occlusion.cover(rendered.area);
                 self.hits.global_menu_rows = rendered.menu_rows;
                 None
@@ -693,6 +713,7 @@ impl ClientShellState {
                     &self.config.keybinds,
                     &self.config.palette,
                 )?;
+                overlay_area = Some(rendered.area);
                 occlusion.cover(rendered.area);
                 self.hits.overlay_primary = rendered.primary;
                 self.hits.overlay_clear = rendered.clear;
@@ -743,6 +764,67 @@ impl ClientShellState {
             self.hits.popup = None;
         }
         let graphics = self.compose_graphics(layout, &occlusion);
+        if crate::gui_host::active() {
+            if let Some(snapshot) = self.snapshot.as_deref() {
+                let active_endpoint = self
+                    .endpoints
+                    .iter()
+                    .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id);
+                let focused_tab = snapshot
+                    .focused_tab_id
+                    .as_deref()
+                    .and_then(|tab_id| snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id));
+                let focused_pane = snapshot
+                    .focused_pane_id
+                    .as_deref()
+                    .and_then(|pane_id| snapshot.panes.iter().find(|pane| pane.pane_id == pane_id))
+                    .or_else(|| {
+                        snapshot.focused_tab_id.as_deref().and_then(|tab_id| {
+                            snapshot.panes.iter().find(|pane| pane.tab_id == tab_id)
+                        })
+                    });
+                let tab_cwd = focused_pane
+                    .and_then(|pane| pane.foreground_cwd.as_ref().or(pane.cwd.as_ref()))
+                    .cloned()
+                    .or_else(|| {
+                        snapshot.focused_workspace_id.as_deref().and_then(|ws_id| {
+                            snapshot
+                                .workspaces
+                                .iter()
+                                .find(|ws| ws.workspace_id == ws_id)
+                                .map(|ws| ws.new_workspace_cwd.clone())
+                        })
+                    });
+                let is_legacy_code_tab = focused_tab.is_some_and(|tab| tab.label == "Code")
+                    && focused_pane.is_some_and(|pane| pane.right_click_passthrough);
+                let online = self.endpoint_status(&self.active_endpoint_id)
+                    == Some(ClientEndpointStatus::Online);
+                crate::gui_host::sync_shell_context(crate::gui_host::ShellContext {
+                    endpoint_id: self.active_endpoint_id.storage_key(),
+                    endpoint_label: active_endpoint
+                        .map(|endpoint| endpoint.label.clone())
+                        .unwrap_or_else(|| "Local".into()),
+                    ssh_target: active_endpoint.and_then(|endpoint| endpoint.ssh_target.clone()),
+                    workspace_id: online
+                        .then(|| snapshot.focused_workspace_id.clone())
+                        .flatten(),
+                    tab_id: online.then(|| snapshot.focused_tab_id.clone()).flatten(),
+                    tab_label: focused_tab.map(|tab| tab.label.clone()),
+                    tab_cwd,
+                    pane_rect: (
+                        layout.pane_surface.x,
+                        layout.pane_surface.y,
+                        layout.pane_surface.width,
+                        layout.pane_surface.height,
+                    ),
+                    overlay_rect: overlay_area.map(|r| (r.x, r.y, r.width, r.height)),
+                    has_overlay: self.overlay.is_some()
+                        || self.mode != ClientShellMode::Terminal
+                        || self.hits.popup.is_some(),
+                    is_legacy_code_tab,
+                });
+            }
+        }
         Some(crate::client::frame_output::ComposedFrame { frame, graphics })
     }
 }

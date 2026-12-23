@@ -136,3 +136,46 @@ impl Colors {
         self.spans.get(row).map_or(&[], Vec::as_slice)
     }
 }
+
+/// Highlights an entire text buffer for the given language extension/token using
+/// the bundled Dark Modern theme, returning colored segments per line.
+#[cfg(all(target_os = "linux", feature = "gui"))]
+pub(crate) fn highlight_text_by_extension(ext: &str, text: &str) -> Vec<Vec<(String, [u8; 3])>> {
+    let ext = if ext.eq_ignore_ascii_case("docx") {
+        "md"
+    } else {
+        ext
+    };
+    let set = if ext.eq_ignore_ascii_case("toml") {
+        &*TOML
+    } else {
+        &*SYNTAXES
+    };
+    let Some(syntax) = set
+        .find_syntax_by_extension(ext)
+        .or_else(|| set.find_syntax_by_token(ext))
+    else {
+        return text
+            .split('\n')
+            .map(|line| vec![(line.to_owned(), [204, 204, 204])])
+            .collect();
+    };
+    let mut parser = HighlightLines::new(syntax, &THEME);
+    text.split('\n')
+        .map(|line| {
+            if line.len() > 16 * 1024 {
+                return vec![(line.to_owned(), [204, 204, 204])];
+            }
+            match parser.highlight_line(line, set) {
+                Ok(parts) if !parts.is_empty() => parts
+                    .into_iter()
+                    .map(|(style, seg)| {
+                        let c = style.foreground;
+                        (seg.to_owned(), [c.r, c.g, c.b])
+                    })
+                    .collect(),
+                _ => vec![(line.to_owned(), [204, 204, 204])],
+            }
+        })
+        .collect()
+}

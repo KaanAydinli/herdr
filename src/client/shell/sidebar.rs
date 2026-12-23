@@ -49,6 +49,7 @@ pub(crate) fn render_collapsed_sidebar(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    active_endpoint_id: &ClientEndpointId,
     selected_workspace_id: Option<&str>,
     hits: &mut ShellHitMap,
 ) {
@@ -103,7 +104,7 @@ pub(crate) fn render_collapsed_sidebar(
         );
         hits.workspaces.push(WorkspaceHit {
             rect,
-            endpoint_id: ClientEndpointId::Local,
+            endpoint_id: active_endpoint_id.clone(),
             workspace_id: workspace.workspace_id.clone(),
             indented: false,
             group_toggle: None,
@@ -211,12 +212,21 @@ pub(crate) fn render_sidebar(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let entries = workspace_entries(snapshot, state.collapsed_groups);
+    let empty_collapsed_groups = HashSet::new();
+    let collapsed_groups = if state.active_endpoint_id.is_local() {
+        state.collapsed_groups
+    } else {
+        state
+            .remote_collapsed_groups
+            .get(state.active_endpoint_id)
+            .unwrap_or(&empty_collapsed_groups)
+    };
+    let entries = workspace_entries(snapshot, collapsed_groups);
     let workspace_tokens = entries
         .iter()
         .map(|entry| {
             let workspace = &snapshot.workspaces[entry.index];
-            let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
+            let status = displayed_workspace_status(snapshot, workspace, collapsed_groups);
             (
                 status,
                 workspace_rows(workspace, status, entry.indented, &config.spaces),
@@ -357,12 +367,12 @@ pub(crate) fn render_sidebar(
             rect,
             snapshot,
             entry.index,
-            state.collapsed_groups,
+            collapsed_groups,
             palette,
         );
         hits.workspaces.push(WorkspaceHit {
             rect,
-            endpoint_id: ClientEndpointId::Local,
+            endpoint_id: state.active_endpoint_id.clone(),
             workspace_id: workspace.workspace_id.clone(),
             indented: entry.indented,
             group_toggle,

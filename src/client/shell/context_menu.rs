@@ -154,12 +154,13 @@ impl ClientShellState {
         };
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Tab {
-                can_open_code: self
-                    .endpoints
-                    .iter()
-                    .find(|e| e.endpoint_id == self.active_endpoint_id)
-                    .and_then(|e| e.methods.as_ref())
-                    .is_some_and(|methods| methods.contains("tab.open_code")),
+                can_open_code: crate::gui_host::active()
+                    || self
+                        .endpoints
+                        .iter()
+                        .find(|e| e.endpoint_id == self.active_endpoint_id)
+                        .and_then(|e| e.methods.as_ref())
+                        .is_some_and(|methods| methods.contains("tab.open_code")),
                 tab_id,
                 workspace_id: tab.workspace_id.clone(),
             },
@@ -384,6 +385,51 @@ impl ClientShellState {
         use crate::api::schema::{Method, TabTarget};
 
         if action == ClientContextMenuAction::OpenCode {
+            if crate::gui_host::active() {
+                let root_dir = self
+                    .snapshot
+                    .as_deref()
+                    .and_then(|snapshot| {
+                        snapshot
+                            .panes
+                            .iter()
+                            .find(|pane| pane.tab_id == tab_id && pane.focused)
+                            .or_else(|| snapshot.panes.iter().find(|pane| pane.tab_id == tab_id))
+                            .and_then(|pane| pane.foreground_cwd.as_ref().or(pane.cwd.as_ref()))
+                            .cloned()
+                            .or_else(|| {
+                                snapshot
+                                    .workspaces
+                                    .iter()
+                                    .find(|ws| ws.workspace_id == workspace_id)
+                                    .map(|ws| ws.new_workspace_cwd.clone())
+                            })
+                    })
+                    .unwrap_or_else(|| ".".to_owned());
+                let active_endpoint = self
+                    .endpoints
+                    .iter()
+                    .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id);
+                let endpoint_id = self.active_endpoint_id.storage_key();
+                let endpoint_label = active_endpoint
+                    .map(|endpoint| endpoint.label.clone())
+                    .unwrap_or_else(|| "Local".into());
+                let ssh_target = active_endpoint.and_then(|endpoint| endpoint.ssh_target.clone());
+                self.push_endpoint_method(
+                    Method::TabFocus(TabTarget {
+                        tab_id: tab_id.clone(),
+                    }),
+                    outcome,
+                );
+                crate::gui_host::open_code(crate::gui_host::OpenCodeRequest {
+                    endpoint_id,
+                    endpoint_label,
+                    ssh_target,
+                    tab_id,
+                    root_dir,
+                });
+                return;
+            }
             self.push_endpoint_method(Method::TabOpenCode(TabTarget { tab_id }), outcome);
             return;
         }

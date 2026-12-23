@@ -40,6 +40,35 @@ pub(crate) struct Preview {
     pub(crate) layers: Vec<PreviewLayer>,
 }
 
+/// Shell layout and active-tab context synced to the native GUI host.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShellContext {
+    pub(crate) endpoint_id: String,
+    pub(crate) endpoint_label: String,
+    pub(crate) ssh_target: Option<String>,
+    pub(crate) workspace_id: Option<String>,
+    pub(crate) tab_id: Option<String>,
+    pub(crate) tab_label: Option<String>,
+    pub(crate) tab_cwd: Option<String>,
+    /// Pane surface rect in cell coordinates `(x, y, width, height)`.
+    pub(crate) pane_rect: (u16, u16, u16, u16),
+    /// Active Herdr shell overlay rect in cell coordinates, if any.
+    pub(crate) overlay_rect: Option<(u16, u16, u16, u16)>,
+    pub(crate) has_overlay: bool,
+    /// True when the active tab is a legacy server-spawned "Code" tab.
+    pub(crate) is_legacy_code_tab: bool,
+}
+
+/// Request from the shell UI to open the native GUI Code view for a tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpenCodeRequest {
+    pub(crate) endpoint_id: String,
+    pub(crate) endpoint_label: String,
+    pub(crate) ssh_target: Option<String>,
+    pub(crate) tab_id: String,
+    pub(crate) root_dir: String,
+}
+
 pub(crate) trait Host: Send + Sync {
     /// A complete frame replaces the window's cells.
     fn present_frame(&self, frame: FrameData);
@@ -49,6 +78,10 @@ pub(crate) trait Host: Send + Sync {
     fn present_preview(&self, preview: Option<Preview>);
     /// Control output the client would write to its host terminal.
     fn output(&self, bytes: &[u8]);
+    /// Updates the host with the current active tab, endpoint, and pane geometry.
+    fn sync_shell_context(&self, _context: ShellContext) {}
+    /// Opens the native GUI Code view for the requested tab.
+    fn open_code(&self, _request: OpenCodeRequest) {}
 }
 
 static HOST: OnceLock<Arc<dyn Host>> = OnceLock::new();
@@ -64,6 +97,18 @@ pub(crate) fn get() -> Option<&'static Arc<dyn Host>> {
 
 pub(crate) fn active() -> bool {
     HOST.get().is_some()
+}
+
+pub(crate) fn sync_shell_context(context: ShellContext) {
+    if let Some(host) = HOST.get() {
+        host.sync_shell_context(context);
+    }
+}
+
+pub(crate) fn open_code(request: OpenCodeRequest) {
+    if let Some(host) = HOST.get() {
+        host.open_code(request);
+    }
 }
 
 /// The client's host-terminal output: the real stdout, or the window host.

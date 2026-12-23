@@ -73,7 +73,17 @@ rustix = { version = "1", features = ["fs"] }
 default = ["gui"]
 # herdrapp's native window. Off for server-only builds: its GPU stack needs a
 # newer glibc than some hosts have.
-gui = ["dep:winit", "dep:wgpu", "dep:swash", "dep:bytemuck", "dep:pollster"]
+gui = [
+    "dep:winit",
+    "dep:wgpu",
+    "dep:swash",
+    "dep:bytemuck",
+    "dep:pollster",
+    "dep:egui",
+    "dep:egui-wgpu",
+    "dep:egui-winit",
+    "dep:pulldown-cmark",
+]
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"
@@ -82,12 +92,16 @@ signal-hook = "0.3"
 # logind's delay inhibitor lets the server save before host shutdown kills panes.
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-# herdrapp: the native GUI frontend (window, GPU cell renderer, font rasterizer).
+# herdrapp: the native GUI frontend (window, GPU cell renderer, font rasterizer, native code view).
 winit = { version = "0.30", default-features = false, optional = true, features = ["wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle", "x11", "rwh_06"] }
 wgpu = { version = "25", default-features = false, optional = true, features = ["vulkan", "gles", "wgsl"] }
 swash = { version = "0.2", optional = true }
 bytemuck = { version = "1", features = ["derive"], optional = true }
 pollster = { version = "0.4", optional = true }
+egui = { version = "0.32", default-features = false, optional = true, features = ["default_fonts"] }
+egui-wgpu = { version = "0.32", default-features = false, optional = true, features = ["winit"] }
+egui-winit = { version = "0.32", default-features = false, optional = true, features = ["wayland", "x11", "clipboard"] }
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # UTF-16 SDDL input for interprocess security descriptors.

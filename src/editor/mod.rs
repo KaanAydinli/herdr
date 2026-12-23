@@ -1,10 +1,10 @@
 //! Workspace-hosted editor. Input and filesystem changes wake a single UI loop.
 mod bitmap;
 mod document;
-mod docx;
+pub(crate) mod docx;
 mod explorer;
 mod files;
-mod highlight;
+pub(crate) mod highlight;
 mod preview;
 mod search;
 mod selection;

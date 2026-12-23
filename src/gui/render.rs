@@ -308,6 +308,15 @@ fn cell_style(cell: &CellData) -> Style {
     Style::new(cell.modifier & BOLD != 0, cell.modifier & ITALIC != 0)
 }
 
+pub(crate) struct EguiPaint<'a> {
+    pub(crate) textures_delta: &'a egui::TexturesDelta,
+    pub(crate) primitives: &'a [egui::ClippedPrimitive],
+    pub(crate) screen_descriptor: egui_wgpu::ScreenDescriptor,
+    /// Optional physical-pixel scissor rect `[x, y, w, h]` for Herdr shell overlays
+    /// (context menus, modals) drawn on top of the native Code View.
+    pub(crate) overlay_scissor: Option<[u32; 4]>,
+}
+
 pub(crate) struct Renderer {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -339,6 +348,7 @@ pub(crate) struct Renderer {
     preview: Vec<(usize, wgpu::Buffer)>,
     image_pipeline: wgpu::RenderPipeline,
     mip_sampler: wgpu::Sampler,
+    egui_renderer: egui_wgpu::Renderer,
     built_generation: u64,
     built_preview: u64,
     grid: (u16, u16),
@@ -612,6 +622,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, false);
         let renderer = Self {
             window,
             surface,
@@ -647,6 +658,7 @@ impl Renderer {
             preview: Vec::new(),
             image_pipeline,
             mip_sampler,
+            egui_renderer,
             built_generation: 0,
             built_preview: 0,
             grid: (0, 0),
@@ -1178,7 +1190,11 @@ impl Renderer {
     }
 
     /// Draws and presents the prepared frame. Returns its pixels when `capture` is set.
-    pub(crate) fn render(&mut self, capture: bool) -> Option<image::RgbaImage> {
+    pub(crate) fn render(
+        &mut self,
+        capture: bool,
+        egui_paint: Option<EguiPaint<'_>>,
+    ) -> Option<image::RgbaImage> {
         let metrics = self.glyphs.fonts.metrics;
         let globals = Globals {
             screen: [self.config.width as f32, self.config.height as f32],
@@ -1228,42 +1244,93 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
+        let egui_commands = if let Some(ep) = &egui_paint {
+            for (id, delta) in &ep.textures_delta.set {
+                self.egui_renderer
+                    .update_texture(&self.device, &self.queue, *id, delta);
+            }
+            self.egui_renderer.update_buffers(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                ep.primitives,
+                &ep.screen_descriptor,
+            )
+        } else {
+            Vec::new()
+        };
         for target in std::iter::once(&view).chain(capture_view.as_ref()) {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("cells"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_pipeline(&self.background_pipeline);
-            pass.set_bind_group(0, &self.background_bind, &[]);
-            pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.quad_pipeline);
-            pass.set_bind_group(0, &self.background_bind, &[]);
-            pass.set_bind_group(1, &self.atlas_bind, &[]);
-            if self.quad_count > 0 {
-                pass.set_vertex_buffer(0, self.quad_buffer.slice(..));
-                pass.draw(0..6, 0..self.quad_count);
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("cells"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_pipeline(&self.background_pipeline);
+                pass.set_bind_group(0, &self.background_bind, &[]);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&self.quad_pipeline);
+                pass.set_bind_group(0, &self.background_bind, &[]);
+                pass.set_bind_group(1, &self.atlas_bind, &[]);
+                if self.quad_count > 0 {
+                    pass.set_vertex_buffer(0, self.quad_buffer.slice(..));
+                    pass.draw(0..6, 0..self.quad_count);
+                }
+                if self.cursor_count > 0 && egui_paint.is_none() {
+                    pass.set_vertex_buffer(0, self.cursor_buffer.slice(..));
+                    pass.draw(0..6, 0..self.cursor_count);
+                }
+                if !self.preview.is_empty() && egui_paint.is_none() {
+                    pass.set_pipeline(&self.image_pipeline);
+                    for (key, buffer) in &self.preview {
+                        if let Some(texture) = self.images.get(key) {
+                            pass.set_bind_group(1, &texture.bind, &[]);
+                            pass.set_vertex_buffer(0, buffer.slice(..));
+                            pass.draw(0..6, 0..1);
+                        }
+                    }
+                }
+                if let Some(ep) = &egui_paint {
+                    let mut egui_pass = pass.forget_lifetime();
+                    self.egui_renderer
+                        .render(&mut egui_pass, ep.primitives, &ep.screen_descriptor);
+                }
             }
-            if self.cursor_count > 0 {
-                pass.set_vertex_buffer(0, self.cursor_buffer.slice(..));
-                pass.draw(0..6, 0..self.cursor_count);
-            }
-            if !self.preview.is_empty() {
-                pass.set_pipeline(&self.image_pipeline);
-                for (key, buffer) in &self.preview {
-                    if let Some(texture) = self.images.get(key) {
-                        pass.set_bind_group(1, &texture.bind, &[]);
-                        pass.set_vertex_buffer(0, buffer.slice(..));
-                        pass.draw(0..6, 0..1);
+            if let Some([sx, sy, sw, sh]) = egui_paint.as_ref().and_then(|ep| ep.overlay_scissor) {
+                if sw > 0 && sh > 0 {
+                    let mut overlay_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("herdr-overlay-top"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: target,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+                    overlay_pass.set_scissor_rect(sx, sy, sw, sh);
+                    overlay_pass.set_pipeline(&self.background_pipeline);
+                    overlay_pass.set_bind_group(0, &self.background_bind, &[]);
+                    overlay_pass.draw(0..3, 0..1);
+                    overlay_pass.set_pipeline(&self.quad_pipeline);
+                    overlay_pass.set_bind_group(0, &self.background_bind, &[]);
+                    overlay_pass.set_bind_group(1, &self.atlas_bind, &[]);
+                    if self.quad_count > 0 {
+                        overlay_pass.set_vertex_buffer(0, self.quad_buffer.slice(..));
+                        overlay_pass.draw(0..6, 0..self.quad_count);
                     }
                 }
             }
@@ -1299,7 +1366,14 @@ impl Renderer {
             );
             (buffer, bytes_per_row)
         });
-        self.queue.submit(Some(encoder.finish()));
+        let mut submits = egui_commands;
+        submits.push(encoder.finish());
+        self.queue.submit(submits);
+        if let Some(ep) = &egui_paint {
+            for id in &ep.textures_delta.free {
+                self.egui_renderer.free_texture(id);
+            }
+        }
         self.window.pre_present_notify();
         frame.present();
         readback.and_then(|(buffer, bytes_per_row)| self.read_back(buffer, bytes_per_row))

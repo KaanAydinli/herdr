@@ -3051,3 +3051,81 @@ fn machine_switcher_shows_one_machine_and_switches_from_its_icons() {
         ClientShellAction::ActivateEndpoint { endpoint_id, target: None } if *endpoint_id == remote
     )));
 }
+
+#[test]
+fn machine_switcher_remote_workspace_clicks_target_remote_endpoint() {
+    let (mut state, remote) = state_with_remote();
+    state.config.machine_switcher = true;
+    let mut remote_snapshot = snapshot();
+    remote_snapshot.boot_id = "boot-remote".into();
+    remote_snapshot.workspaces.push(ClientShellWorkspace {
+        workspace_id: "ws_remote_2".into(),
+        active_tab_id: "tab_remote_2".into(),
+        new_workspace_cwd: "/srv/remote-2".into(),
+        number: 2,
+        label: "remote-2".into(),
+        custom_label: false,
+        branch: None,
+        git_ahead_behind: None,
+        tokens: Vec::new(),
+        worktree: None,
+        focused: true,
+        agent_status: crate::api::schema::AgentStatus::Unknown,
+    });
+    remote_snapshot.workspaces[0].workspace_id = "w7".into();
+    remote_snapshot.workspaces[0].label = "depression".into();
+    remote_snapshot.workspaces[0].focused = false;
+    remote_snapshot.focused_workspace_id = Some("ws_remote_2".into());
+    state.set_endpoint_snapshot(&remote, Box::new(remote_snapshot));
+    assert!(state.activate_endpoint_projection(&remote));
+    let mut remote_surface = surface();
+    remote_surface.boot_id = "boot-remote".into();
+    state.set_pane_surface(remote_surface);
+
+    for collapsed in [false, true] {
+        state.sidebar_collapsed = collapsed;
+        let _ = state.compose(120, 40).unwrap();
+        let (hit_endpoint, hit_rect) = state
+            .hits
+            .workspaces
+            .iter()
+            .find(|hit| hit.workspace_id == "w7")
+            .map(|hit| (hit.endpoint_id.clone(), hit.rect))
+            .expect("remote w7 workspace hit");
+        assert_eq!(hit_endpoint, remote);
+
+        let down = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit_rect.x.saturating_add(1),
+            row: hit_rect.y,
+            modifiers: KeyModifiers::NONE,
+        })]);
+        assert!(down.actions.is_empty());
+        let up = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: hit_rect.x.saturating_add(1),
+            row: hit_rect.y,
+            modifiers: KeyModifiers::NONE,
+        })]);
+        assert!(
+            up.actions.iter().any(|action| matches!(
+                action,
+                ClientShellAction::Endpoint { endpoint_id, request, .. }
+                    if *endpoint_id == remote
+                        && matches!(
+                            &request.method,
+                            crate::api::schema::Method::WorkspaceFocus(target)
+                                if target.workspace_id == "w7"
+                        )
+            )),
+            "collapsed={collapsed}, actions={:?}",
+            up.actions
+        );
+        assert!(
+            !up.actions
+                .iter()
+                .any(|action| matches!(action, ClientShellAction::ActivateEndpoint { .. })),
+            "clicking a workspace on the active remote machine must not switch to Local"
+        );
+    }
+}

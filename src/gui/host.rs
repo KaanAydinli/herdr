@@ -10,7 +10,7 @@ use base64::Engine as _;
 use winit::event_loop::EventLoopProxy;
 
 use crate::client::WindowInput;
-use crate::gui_host::Preview;
+use crate::gui_host::{OpenCodeRequest, Preview, ShellContext};
 use crate::protocol::{CellData, CursorState, FrameData, PaneSurfacePatchRow};
 
 use super::theme::{Rgb, Theme};
@@ -30,6 +30,10 @@ pub(crate) enum UserEvent {
     Window(WindowRequest),
     Title(String),
     ClientExited(Result<(), String>),
+    /// Shell active tab / endpoint / pane geometry changed.
+    ShellContextUpdated,
+    /// User asked to open the native GUI Code view for a tab.
+    OpenCode(OpenCodeRequest),
     /// A line from the `HERDRAPP_TEST_INPUT` test hook.
     Test(String),
 }
@@ -58,6 +62,7 @@ pub(crate) struct Modes {
 
 pub(crate) struct Shared {
     pub(crate) screen: Mutex<Screen>,
+    pub(crate) shell_context: Mutex<ShellContext>,
     pub(crate) modes: Modes,
     proxy: EventLoopProxy<UserEvent>,
     redraw_pending: AtomicBool,
@@ -82,6 +87,7 @@ impl Shared {
                 preview: None,
                 preview_generation: 0,
             }),
+            shell_context: Mutex::new(ShellContext::default()),
             modes: Modes::default(),
             proxy,
             redraw_pending: AtomicBool::new(false),
@@ -504,6 +510,26 @@ impl crate::gui_host::Host for Shared {
                 Parsed::Osc(body, terminator) => self.handle_osc(&body, terminator),
             }
         }
+    }
+
+    fn sync_shell_context(&self, context: ShellContext) {
+        let changed = if let Ok(mut slot) = self.shell_context.lock() {
+            if *slot != context {
+                *slot = context;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.send_event(UserEvent::ShellContextUpdated);
+        }
+    }
+
+    fn open_code(&self, request: OpenCodeRequest) {
+        self.send_event(UserEvent::OpenCode(request));
     }
 }
 

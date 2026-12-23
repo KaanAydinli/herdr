@@ -76,7 +76,7 @@ fn hash_str(text: &str) -> u64 {
     hasher.finish()
 }
 
-pub(super) fn invalidate_pdf_cache(path: &Path) {
+pub(crate) fn invalidate_pdf_cache(path: &Path) {
     if let Ok(cache) = pdf_cache() {
         if let Ok(mut entries) = cache.entries.lock() {
             if let Some((_, old_pdf)) = entries.remove(path) {
@@ -96,7 +96,7 @@ fn cleanup_job_dir(root: &Path, pdf_path: &Path) {
 
 /// Converts a `.docx` file (or unsaved edited Markdown draft) to a cached PDF via LibreOffice.
 /// Returns `io::ErrorKind::NotFound` if LibreOffice is not installed so callers can fall back.
-pub(super) fn convert_to_pdf(path: &Path, draft_markdown: Option<&str>) -> io::Result<PathBuf> {
+pub(crate) fn convert_to_pdf(path: &Path, draft_markdown: Option<&str>) -> io::Result<PathBuf> {
     let fp = match draft_markdown {
         Some(md) => CacheFingerprint::Draft(hash_str(md)),
         None => disk_fingerprint(path)?,
@@ -264,7 +264,7 @@ fn read_docx_bytes(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// Extracts `word/document.xml` from a `.docx` archive and converts it to editable Markdown.
-pub(super) fn extract_markdown(path: &Path) -> io::Result<String> {
+pub(crate) fn extract_markdown(path: &Path) -> io::Result<String> {
     let bytes = read_docx_bytes(path)?;
     let xml = read_zip_entry(&bytes, "word/document.xml")?;
     let xml = String::from_utf8(xml)
@@ -273,7 +273,7 @@ pub(super) fn extract_markdown(path: &Path) -> io::Result<String> {
 }
 
 /// Builds a patched `.docx` archive preserving all non-document entries and untouched XML blocks.
-pub(super) fn build_patched_docx(path: &Path, markdown: &str) -> io::Result<Vec<u8>> {
+pub(crate) fn build_patched_docx(path: &Path, markdown: &str) -> io::Result<Vec<u8>> {
     let archive = read_docx_bytes(path)?;
     let original_xml = read_zip_entry(&archive, "word/document.xml")?;
     let original_xml = String::from_utf8(original_xml)

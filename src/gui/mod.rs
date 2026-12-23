@@ -7,6 +7,7 @@
 
 mod boxdraw;
 mod clipboard;
+mod code_view;
 mod font;
 mod host;
 mod keys;
@@ -25,9 +26,11 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::client::{WindowInput, WindowLaunch};
+use crate::gui_host::ShellContext;
 
+use code_view::CodeViewManager;
 use host::{Shared, UserEvent, WindowRequest};
-use render::Renderer;
+use render::{EguiPaint, Renderer};
 use theme::Theme;
 
 /// The Victus window's default zoom (`set_font_scale(1.1)`).
@@ -126,6 +129,11 @@ struct App {
     theme: Theme,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
+    egui_ctx: egui::Context,
+    egui_winit: Option<egui_winit::State>,
+    code_view: CodeViewManager,
+    shell_context: ShellContext,
+    egui_pointer_captured: bool,
     zoom: f32,
     grid: (u16, u16),
     geometry: (u16, u16, u32, u32),
@@ -289,8 +297,114 @@ impl App {
             .ok();
     }
 
+    fn pane_rect_physical(&self) -> Option<[f32; 4]> {
+        let renderer = self.renderer.as_ref()?;
+        let metrics = renderer.metrics();
+        let (x, y, w, h) = self.shell_context.pane_rect;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let (surf_w, surf_h) = renderer.surface_size();
+        let px_x = metrics.x(usize::from(x));
+        let px_y = metrics.y(usize::from(y));
+        let px_right = metrics
+            .x(usize::from(x.saturating_add(w)))
+            .min(surf_w as f32);
+        let px_bottom = metrics
+            .y(usize::from(y.saturating_add(h)))
+            .min(surf_h as f32);
+        let px_w = (px_right - px_x).max(0.0);
+        let px_h = (px_bottom - px_y).max(0.0);
+        (px_w > 4.0 && px_h > 4.0).then_some([px_x, px_y, px_w, px_h])
+    }
+
+    fn overlay_scissor(&self) -> Option<[u32; 4]> {
+        if !self.shell_context.has_overlay {
+            return None;
+        }
+        let renderer = self.renderer.as_ref()?;
+        let metrics = renderer.metrics();
+        let (surf_w, surf_h) = renderer.surface_size();
+        let (ox, oy, ow, oh) = self.shell_context.overlay_rect?;
+        if ow == 0 || oh == 0 {
+            return None;
+        }
+        let sx = (metrics.x(usize::from(ox)).max(0.0) as u32).min(surf_w);
+        let sy = (metrics.y(usize::from(oy)).max(0.0) as u32).min(surf_h);
+        let ex = (metrics.x(usize::from(ox.saturating_add(ow))).ceil() as u32).min(surf_w);
+        let ey = (metrics.y(usize::from(oy.saturating_add(oh))).ceil() as u32).min(surf_h);
+        let sw = ex.saturating_sub(sx);
+        let sh = ey.saturating_sub(sy);
+        (sw > 0 && sh > 0).then_some([sx, sy, sw, sh])
+    }
+
+    fn point_in_pane(&self, pos: PhysicalPosition<f64>) -> bool {
+        let Some([x, y, w, h]) = self.pane_rect_physical() else {
+            return false;
+        };
+        let px = pos.x as f32;
+        let py = pos.y as f32;
+        px >= x && py >= y && px < x + w && py < y + h
+    }
+
+    fn code_view_active(&self) -> bool {
+        self.code_view.is_visible(&self.shell_context) && self.pane_rect_physical().is_some()
+    }
+
     fn draw(&mut self) {
         let capture = self.screenshot.swap(false, Ordering::AcqRel);
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        if self.code_view.poll(&self.egui_ctx) {
+            window.request_redraw();
+        }
+        let scale_factor = window.scale_factor() as f32;
+        let pane_logical = if self.code_view_active() {
+            self.pane_rect_physical().map(|[x, y, w, h]| {
+                egui::Rect::from_min_size(
+                    egui::pos2(x / scale_factor, y / scale_factor),
+                    egui::vec2(w / scale_factor, h / scale_factor),
+                )
+            })
+        } else {
+            None
+        };
+        let overlay_scissor = self.overlay_scissor();
+        let egui_output =
+            if let (Some(pane_rect), Some(egui_winit)) = (pane_logical, self.egui_winit.as_mut()) {
+                let raw_input = egui_winit.take_egui_input(&window);
+                let mut still_visible = true;
+                let full_output = self.egui_ctx.run(raw_input, |ctx| {
+                    still_visible = self.code_view.show(ctx, &self.shell_context, pane_rect);
+                });
+                egui_winit.handle_platform_output(&window, full_output.platform_output);
+                if !still_visible {
+                    self.egui_pointer_captured = false;
+                    window.set_cursor(CursorIcon::Default);
+                    window.request_redraw();
+                    None
+                } else {
+                    if full_output
+                        .viewport_output
+                        .values()
+                        .any(|out| out.repaint_delay <= Duration::from_millis(50))
+                    {
+                        window.request_redraw();
+                    }
+                    let primitives = self
+                        .egui_ctx
+                        .tessellate(full_output.shapes, full_output.pixels_per_point);
+                    Some((
+                        full_output.textures_delta,
+                        primitives,
+                        full_output.pixels_per_point,
+                    ))
+                }
+            } else {
+                None
+            };
+
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -300,7 +414,24 @@ impl App {
             };
             renderer.prepare(&screen, self.cursor_on, self.focused);
         }
-        let image = renderer.render(capture);
+        let (surf_w, surf_h) = renderer.surface_size();
+        let image =
+            if let Some((ref textures_delta, ref primitives, pixels_per_point)) = egui_output {
+                renderer.render(
+                    capture,
+                    Some(EguiPaint {
+                        textures_delta,
+                        primitives,
+                        screen_descriptor: egui_wgpu::ScreenDescriptor {
+                            size_in_pixels: [surf_w, surf_h],
+                            pixels_per_point,
+                        },
+                        overlay_scissor,
+                    }),
+                )
+            } else {
+                renderer.render(capture, None)
+            };
         if let Some(image) = image {
             let path = std::env::var_os("HERDRAPP_SHOT")
                 .map(std::path::PathBuf::from)
@@ -464,6 +595,16 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         }
+        CodeViewManager::configure_egui(&self.egui_ctx, &self.theme.font_family);
+        let egui_winit = egui_winit::State::new(
+            self.egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            None,
+        );
+        self.egui_winit = Some(egui_winit);
         self.window = Some(window.clone());
         self.launch_client();
         self.voice = Voice::start();
@@ -517,11 +658,75 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
+            UserEvent::ShellContextUpdated => {
+                if let Ok(ctx) = self.shared.shell_context.lock() {
+                    self.shell_context = ctx.clone();
+                }
+                self.code_view.sync_context(&self.shell_context);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            UserEvent::OpenCode(request) => {
+                self.code_view.open(request);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
             UserEvent::Test(line) => self.test_command(&line),
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Keep pointer coordinates and modifiers updated regardless of routing.
+        if let WindowEvent::CursorMoved { position, .. } = &event {
+            self.pointer_pixels = *position;
+        }
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            self.modifiers = modifiers.state();
+        }
+        if self.code_view_active() && !self.shell_context.has_overlay {
+            let route_to_egui = match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    self.egui_pointer_captured || self.point_in_pane(*position)
+                }
+                WindowEvent::MouseInput { state, .. } => {
+                    let inside = self.point_in_pane(self.pointer_pixels);
+                    if *state == ElementState::Pressed && inside {
+                        self.egui_pointer_captured = true;
+                        true
+                    } else if *state == ElementState::Released && self.egui_pointer_captured {
+                        self.egui_pointer_captured = false;
+                        true
+                    } else {
+                        inside
+                    }
+                }
+                WindowEvent::MouseWheel { .. } => self.point_in_pane(self.pointer_pixels),
+                WindowEvent::KeyboardInput { .. }
+                | WindowEvent::Ime(_)
+                | WindowEvent::ModifiersChanged(_) => true,
+                _ => false,
+            };
+            if route_to_egui {
+                if let (Some(window), Some(egui_winit)) =
+                    (self.window.as_ref(), self.egui_winit.as_mut())
+                {
+                    let _ = egui_winit.on_window_event(window, &event);
+                    window.request_redraw();
+                }
+                if !matches!(event, WindowEvent::ModifiersChanged(_)) {
+                    return;
+                }
+            } else if matches!(event, WindowEvent::CursorMoved { .. }) {
+                if let Some(window) = &self.window {
+                    window.set_cursor(CursorIcon::Default);
+                }
+            }
+        } else if self.egui_pointer_captured {
+            self.egui_pointer_captured = false;
+        }
+
         match event {
             WindowEvent::CloseRequested => self.quit(event_loop),
             WindowEvent::Resized(size) => {
@@ -806,6 +1011,10 @@ pub(crate) fn run() -> std::io::Result<()> {
             });
         }
     }
+    let wake_proxy = proxy.clone();
+    let code_view = CodeViewManager::new(Arc::new(move || {
+        let _ = wake_proxy.send_event(UserEvent::Redraw);
+    }));
     watch_test_input(proxy);
 
     let mut app = App {
@@ -813,6 +1022,11 @@ pub(crate) fn run() -> std::io::Result<()> {
         theme,
         window: None,
         renderer: None,
+        egui_ctx: egui::Context::default(),
+        egui_winit: None,
+        code_view,
+        shell_context: ShellContext::default(),
+        egui_pointer_captured: false,
         zoom: DEFAULT_ZOOM,
         grid: (0, 0),
         geometry: (0, 0, 0, 0),
