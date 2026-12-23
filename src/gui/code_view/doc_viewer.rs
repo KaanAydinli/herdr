@@ -306,10 +306,17 @@ impl PagedDocViewer {
         self.zoom = 1.0;
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, allow_text_toggle: bool, pal: &CodePalette) {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        allow_text_toggle: bool,
+        base_px: f32,
+        pal: &CodePalette,
+    ) {
         self.frame_tick += 1;
+        let ui_px = (base_px * 0.85).clamp(12.0, 18.0);
 
-        // Flat Herdr-matched sub-toolbar
+        // Minimal Herdr-matched viewer bar
         Frame::NONE
             .fill(pal.panel_bg)
             .inner_margin(Margin::symmetric(10, 4))
@@ -318,13 +325,14 @@ impl PagedDocViewer {
                 ui.horizontal(|ui| {
                     let total = self.pages.len() as u32;
                     if total > 0 && !self.text_mode {
-                        if flat_button(ui, "◀", false, self.current_page > 1, pal).clicked() {
+                        if flat_button(ui, "◀", false, self.current_page > 1, ui_px, pal).clicked()
+                        {
                             self.jump_to_page = Some(self.current_page.saturating_sub(1).max(1));
                         }
                         let resp = ui.add_sized(
-                            Vec2::new(34.0, 20.0),
+                            Vec2::new(38.0, ui_px * 1.5),
                             egui::TextEdit::singleline(&mut self.page_jump_input)
-                                .font(FontId::monospace(12.0)),
+                                .font(FontId::monospace(ui_px)),
                         );
                         if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             if let Ok(p) = self.page_jump_input.trim().parse::<u32>() {
@@ -335,63 +343,58 @@ impl PagedDocViewer {
                         }
                         ui.label(
                             RichText::new(format!("/ {total}"))
-                                .font(FontId::monospace(12.0))
+                                .font(FontId::monospace(ui_px))
                                 .color(pal.overlay0),
                         );
-                        if flat_button(ui, "▶", false, self.current_page < total, pal).clicked() {
+                        if flat_button(ui, "▶", false, self.current_page < total, ui_px, pal)
+                            .clicked()
+                        {
                             self.jump_to_page = Some((self.current_page + 1).min(total));
                         }
                         ui.label(RichText::new("│").color(pal.surface_dim));
                     }
 
                     if !self.text_mode {
-                        if flat_button(ui, "−", false, true, pal)
+                        if flat_button(ui, "−", false, true, ui_px, pal)
                             .on_hover_text("Zoom out (Ctrl+-)")
                             .clicked()
                         {
-                            self.zoom_by(1.0 / 1.2);
+                            self.zoom_by(1.0 / 1.15);
                         }
                         let pct = format!("{}%", (self.zoom * 100.0).round() as u32);
-                        if flat_button(ui, &pct, false, true, pal)
-                            .on_hover_text("Reset to 100%")
+                        if flat_button(ui, &pct, false, true, ui_px, pal)
+                            .on_hover_text("Fit width (Ctrl+0)")
                             .clicked()
-                        {
-                            self.zoom_mode = ZoomMode::Manual;
-                            self.zoom = 1.0;
-                        }
-                        if flat_button(ui, "+", false, true, pal)
-                            .on_hover_text("Zoom in (Ctrl++)")
-                            .clicked()
-                        {
-                            self.zoom_by(1.2);
-                        }
-                        if flat_button(
-                            ui,
-                            "fit width",
-                            self.zoom_mode == ZoomMode::FitWidth,
-                            true,
-                            pal,
-                        )
-                        .clicked()
                         {
                             self.zoom_mode = ZoomMode::FitWidth;
                         }
+                        if flat_button(ui, "+", false, true, ui_px, pal)
+                            .on_hover_text("Zoom in (Ctrl++)")
+                            .clicked()
+                        {
+                            self.zoom_by(1.15);
+                        }
                         if flat_button(
                             ui,
-                            "fit page",
-                            self.zoom_mode == ZoomMode::FitPage,
+                            "fit",
+                            self.zoom_mode == ZoomMode::FitWidth,
                             true,
+                            ui_px,
                             pal,
                         )
                         .clicked()
                         {
-                            self.zoom_mode = ZoomMode::FitPage;
+                            self.zoom_mode = if self.zoom_mode == ZoomMode::FitWidth {
+                                ZoomMode::FitPage
+                            } else {
+                                ZoomMode::FitWidth
+                            };
                         }
                     }
 
                     if allow_text_toggle {
                         ui.label(RichText::new("│").color(pal.surface_dim));
-                        if flat_button(ui, "text", self.text_mode, true, pal).clicked() {
+                        if flat_button(ui, "text", self.text_mode, true, ui_px, pal).clicked() {
                             self.text_mode = !self.text_mode;
                             if self.text_mode {
                                 self.ensure_text_extracted();
@@ -701,32 +704,33 @@ impl ImageViewer {
         self.zoom = 1.0;
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, pal: &CodePalette) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, base_px: f32, pal: &CodePalette) {
+        let ui_px = (base_px * 0.85).clamp(12.0, 18.0);
         Frame::NONE
             .fill(pal.panel_bg)
             .inner_margin(Margin::symmetric(10, 4))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    if flat_button(ui, "−", false, true, pal).clicked() {
-                        self.zoom_by(1.0 / 1.25);
+                    if flat_button(ui, "−", false, true, ui_px, pal).clicked() {
+                        self.zoom_by(1.0 / 1.15);
                     }
                     let pct = format!("{}%", (self.zoom * 100.0).round() as u32);
-                    if flat_button(ui, &pct, false, true, pal).clicked() {
+                    if flat_button(ui, &pct, false, true, ui_px, pal).clicked() {
                         self.fit = false;
                         self.zoom = 1.0;
                     }
-                    if flat_button(ui, "+", false, true, pal).clicked() {
-                        self.zoom_by(1.25);
+                    if flat_button(ui, "+", false, true, ui_px, pal).clicked() {
+                        self.zoom_by(1.15);
                     }
-                    if flat_button(ui, "fit", self.fit, true, pal).clicked() {
+                    if flat_button(ui, "fit", self.fit, true, ui_px, pal).clicked() {
                         self.fit = true;
                     }
                     if let Some((w, h)) = self.dimensions {
                         ui.label(RichText::new("│").color(pal.surface_dim));
                         ui.label(
                             RichText::new(format!("{w}×{h}"))
-                                .font(FontId::monospace(11.5))
+                                .font(FontId::monospace(ui_px * 0.92))
                                 .color(pal.overlay0),
                         );
                     }

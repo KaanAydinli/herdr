@@ -137,44 +137,256 @@ impl Colors {
     }
 }
 
-/// Highlights an entire text buffer for the given language extension/token using
-/// the bundled Dark Modern theme, returning colored segments per line.
+/// A highlighted span for native GUI rendering: text, RGB color, bold, italic.
 #[cfg(all(target_os = "linux", feature = "gui"))]
-pub(crate) fn highlight_text_by_extension(ext: &str, text: &str) -> Vec<Vec<(String, [u8; 3])>> {
-    let ext = if ext.eq_ignore_ascii_case("docx") {
-        "md"
-    } else {
-        ext
+#[derive(Clone, Debug)]
+pub(crate) struct StyledSegment {
+    pub(crate) text: String,
+    pub(crate) rgb: [u8; 3],
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+}
+
+#[cfg(all(target_os = "linux", feature = "gui"))]
+static GUI_THEME: LazyLock<Theme> = LazyLock::new(|| {
+    use syntect::highlighting::FontStyle;
+    let mut theme = Theme::default();
+    // Catppuccin Mocha–harmonized syntax theme with complete scope coverage
+    // across Markdown, Rust, Python, JS/TS, JSON, YAML, TOML, Shell, C/C++, HTML, CSS.
+    theme.settings.foreground = Some(Rgb {
+        r: 205,
+        g: 214,
+        b: 244,
+        a: 255,
+    });
+    let rules: &[(&str, &str, Option<FontStyle>)] = &[
+        // Comments
+        (
+            "comment, punctuation.definition.comment",
+            "#7f849c",
+            Some(FontStyle::ITALIC),
+        ),
+        // Strings & escapes
+        (
+            "string, string.quoted, string.template, string.interpolated, string.unquoted.plain",
+            "#a6e3a1",
+            None,
+        ),
+        (
+            "constant.character.escape, string.regexp, constant.regexp",
+            "#f5c2e7",
+            None,
+        ),
+        // Numbers, booleans, language constants
+        (
+            "constant.numeric, constant.language, constant.other, variable.other.enummember, variable.other.constant",
+            "#fab387",
+            None,
+        ),
+        // Keywords & control flow
+        (
+            "keyword, keyword.control, keyword.other, storage, storage.type, storage.modifier, keyword.operator.logical, keyword.operator.wordlike, keyword.operator.new, keyword.operator.expression",
+            "#cba6f7",
+            None,
+        ),
+        // Operators & punctuation
+        ("keyword.operator, punctuation.separator, punctuation.accessor", "#89dceb", None),
+        // Functions & methods & macros
+        (
+            "entity.name.function, support.function, meta.function-call, variable.function, support.macro, entity.name.macro",
+            "#89b4fa",
+            None,
+        ),
+        // Types, classes, structs, enums, traits, namespaces
+        (
+            "entity.name.type, entity.name.class, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.interface, entity.name.namespace, support.type, support.class, entity.other.inherited-class",
+            "#f9e2af",
+            None,
+        ),
+        // Parameters & self/this
+        ("variable.parameter", "#eba0ac", Some(FontStyle::ITALIC)),
+        ("variable.language", "#f38ba8", Some(FontStyle::ITALIC)),
+        // Properties, keys, JSON/YAML/TOML/HTML attributes
+        (
+            "support.type.property-name, meta.object-literal.key, entity.name.tag.yaml, entity.other.attribute-name, meta.structure.dictionary.key, variable.other.property, variable.other.member, meta.mapping.key",
+            "#89b4fa",
+            None,
+        ),
+        // HTML / XML / CSS tags
+        ("entity.name.tag", "#f38ba8", None),
+        // Preprocessor / attributes / decorators
+        (
+            "meta.preprocessor, entity.name.function.preprocessor, meta.annotation, meta.decorator, punctuation.definition.annotation",
+            "#f9e2af",
+            None,
+        ),
+        // Invalid / errors
+        ("invalid, invalid.illegal", "#f38ba8", None),
+        // Diff
+        ("markup.inserted, meta.diff.header.to-file", "#a6e3a1", None),
+        ("markup.deleted, meta.diff.header.from-file", "#f38ba8", None),
+        ("markup.changed, meta.diff.range", "#89b4fa", None),
+        // Markdown source highlighting (complete scope coverage)
+        (
+            "markup.heading, entity.name.section.markdown, punctuation.definition.heading.markdown",
+            "#89b4fa",
+            Some(FontStyle::BOLD),
+        ),
+        (
+            "markup.bold, punctuation.definition.bold.markdown",
+            "#f38ba8",
+            Some(FontStyle::BOLD),
+        ),
+        (
+            "markup.italic, punctuation.definition.italic.markdown",
+            "#cba6f7",
+            Some(FontStyle::ITALIC),
+        ),
+        (
+            "markup.strikethrough",
+            "#7f849c",
+            None,
+        ),
+        (
+            "markup.raw, markup.inline.raw, markup.fenced_code, punctuation.definition.raw.markdown",
+            "#a6e3a1",
+            None,
+        ),
+        (
+            "markup.underline.link, meta.link, string.other.link.title.markdown, string.other.link.description.markdown",
+            "#74c7ec",
+            None,
+        ),
+        (
+            "markup.quote, punctuation.definition.quote.begin.markdown",
+            "#94e2d5",
+            Some(FontStyle::ITALIC),
+        ),
+        (
+            "markup.list, punctuation.definition.list.begin.markdown, punctuation.definition.list_item.markdown",
+            "#fab387",
+            None,
+        ),
+        ("meta.separator.markdown", "#6c7086", None),
+    ];
+
+    for &(selector, hex, font_style) in rules {
+        let Ok(rgb) = u32::from_str_radix(hex.trim_start_matches('#'), 16) else {
+            continue;
+        };
+        let foreground = Rgb {
+            r: (rgb >> 16) as u8,
+            g: (rgb >> 8) as u8,
+            b: rgb as u8,
+            a: 255,
+        };
+        for name in selector.split(',') {
+            if let Ok(scope) = name.trim().parse() {
+                theme.scopes.push(ThemeItem {
+                    scope,
+                    style: StyleModifier {
+                        foreground: Some(foreground),
+                        font_style,
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+    }
+    theme
+});
+
+#[cfg(all(target_os = "linux", feature = "gui"))]
+fn canonical_syntax_ext<'a>(ext_or_name: &'a str) -> &'a str {
+    let lower = ext_or_name.trim();
+    if lower.eq_ignore_ascii_case("dockerfile") {
+        return "sh";
+    }
+    if lower.eq_ignore_ascii_case("makefile") || lower.eq_ignore_ascii_case("justfile") {
+        return "make";
+    }
+    if lower.eq_ignore_ascii_case("cargo.lock") {
+        return "toml";
+    }
+    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or(lower);
+    match ext.to_ascii_lowercase().as_str() {
+        "ts" | "tsx" | "mts" | "cts" | "jsx" | "mjs" | "cjs" => "js",
+        "pyi" | "pyw" | "python" | "python3" => "py",
+        "yml" => "yaml",
+        "bash" | "zsh" | "fish" | "shell" | "env" | "bashrc" | "zshrc" | "profile" => "sh",
+        "jsonc" | "jsonl" | "geojson" => "json",
+        "mdx" | "mdown" | "mkd" | "markdown" | "docx" => "md",
+        "h" | "hpp" | "hh" | "hxx" | "cc" | "cxx" | "cu" | "cuh" | "c++" => "cpp",
+        "rust" | "wgsl" => "rs",
+        "toml" => "toml",
+        "text" | "txt" | "log" | "plain" => "",
+        _ => ext,
+    }
+}
+
+/// Highlights an entire text buffer for the given filename or language token,
+/// returning styled segments (color + bold/italic) per line.
+#[cfg(all(target_os = "linux", feature = "gui"))]
+pub(crate) fn highlight_styled_lines(ext_or_name: &str, text: &str) -> Vec<Vec<StyledSegment>> {
+    use syntect::highlighting::FontStyle;
+    let mapped = canonical_syntax_ext(ext_or_name);
+    let default_rgb = [205, 214, 244];
+    let plain = || {
+        text.split('\n')
+            .map(|line| {
+                vec![StyledSegment {
+                    text: line.to_owned(),
+                    rgb: default_rgb,
+                    bold: false,
+                    italic: false,
+                }]
+            })
+            .collect()
     };
-    let set = if ext.eq_ignore_ascii_case("toml") {
+    if mapped.is_empty() {
+        return plain();
+    }
+    let set = if mapped.eq_ignore_ascii_case("toml") {
         &*TOML
     } else {
         &*SYNTAXES
     };
     let Some(syntax) = set
-        .find_syntax_by_extension(ext)
-        .or_else(|| set.find_syntax_by_token(ext))
+        .find_syntax_by_extension(mapped)
+        .or_else(|| set.find_syntax_by_token(mapped))
     else {
-        return text
-            .split('\n')
-            .map(|line| vec![(line.to_owned(), [204, 204, 204])])
-            .collect();
+        return plain();
     };
-    let mut parser = HighlightLines::new(syntax, &THEME);
+    let mut parser = HighlightLines::new(syntax, &GUI_THEME);
     text.split('\n')
         .map(|line| {
             if line.len() > 16 * 1024 {
-                return vec![(line.to_owned(), [204, 204, 204])];
+                return vec![StyledSegment {
+                    text: line.to_owned(),
+                    rgb: default_rgb,
+                    bold: false,
+                    italic: false,
+                }];
             }
             match parser.highlight_line(line, set) {
                 Ok(parts) if !parts.is_empty() => parts
                     .into_iter()
                     .map(|(style, seg)| {
                         let c = style.foreground;
-                        (seg.to_owned(), [c.r, c.g, c.b])
+                        StyledSegment {
+                            text: seg.to_owned(),
+                            rgb: [c.r, c.g, c.b],
+                            bold: style.font_style.contains(FontStyle::BOLD),
+                            italic: style.font_style.contains(FontStyle::ITALIC),
+                        }
                     })
                     .collect(),
-                _ => vec![(line.to_owned(), [204, 204, 204])],
+                _ => vec![StyledSegment {
+                    text: line.to_owned(),
+                    rgb: default_rgb,
+                    bold: false,
+                    italic: false,
+                }],
             }
         })
         .collect()

@@ -1,8 +1,8 @@
 //! Native GPU-accelerated Code & Document View for `herdrapp`.
 //!
-//! Styled strictly with Herdr's live shell palette (Catppuccin / Terminal / custom)
-//! so its chrome, right-side file explorer, tabs, and document/code surfaces match
-//! Herdr's workspace sidebar, tab bar, and git graph.
+//! Styled strictly with Herdr's live shell palette, scaled to match the
+//! terminal's font size (`base_px`), with a clean minimal top bar, lighter-blue
+//! file tabs, and a readable right-side file explorer.
 
 mod backend;
 mod code_editor;
@@ -16,10 +16,12 @@ use std::collections::{HashMap, HashSet};
 use std::process::Command;
 use std::sync::{mpsc, Arc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Key, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2,
+    Frame, Key, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit,
+    Ui, Vec2,
 };
 
 use crate::gui::theme::Theme;
@@ -28,13 +30,7 @@ use crate::gui_host::{OpenCodeRequest, ShellContext};
 use backend::{BackendTarget, DirEntry, FileData, SearchHit};
 use document::{DocKind, DocxMode, MarkdownMode, OpenDocument};
 use explorer::{ExplorerAction, FileExplorer};
-use palette::{flat_button, path_tail, truncate_to_width, CodePalette};
-
-const TOP_BAR_HEIGHT: f32 = 28.0;
-const STATUS_BAR_HEIGHT: f32 = 22.0;
-const TAB_MAX_WIDTH: f32 = 176.0;
-const TAB_MIN_WIDTH: f32 = 72.0;
-const TAB_HEIGHT: f32 = 20.0;
+use palette::{flat_button, mono_bold, truncate_to_width, CodePalette};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TabKey {
@@ -108,15 +104,15 @@ enum TreeModal {
 }
 
 struct CodeSession {
-    endpoint_label: String,
     target: BackendTarget,
     explorer: FileExplorer,
     show_explorer: bool,
     explorer_width: f32,
     docs: Vec<OpenDocument>,
     active_doc: usize,
-    font_size: f32,
-    status: String,
+    /// Relative zoom multiplier for code/markdown text (1.0 matches terminal size).
+    doc_zoom: f32,
+    status: Option<(String, Instant)>,
     search_modal: Option<SearchModal>,
     tree_modal: Option<TreeModal>,
     close_confirm: Option<usize>,
@@ -127,23 +123,17 @@ struct CodeSession {
 }
 
 impl CodeSession {
-    fn new(
-        endpoint_label: String,
-        target: BackendTarget,
-        root_dir: String,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) -> Self {
+    fn new(target: BackendTarget, root_dir: String, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
         let mut session = Self {
-            endpoint_label,
             target,
             explorer: FileExplorer::new(root_dir.clone()),
             show_explorer: true,
-            explorer_width: 248.0,
+            explorer_width: 290.0,
             docs: Vec::new(),
             active_doc: 0,
-            font_size: 13.5,
-            status: String::new(),
+            doc_zoom: 1.0,
+            status: None,
             search_modal: None,
             tree_modal: None,
             close_confirm: None,
@@ -154,6 +144,10 @@ impl CodeSession {
         };
         session.load_dir(root_dir);
         session
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
     }
 
     fn load_dir(&mut self, dir: String) {
@@ -230,16 +224,17 @@ impl CodeSession {
         let bytes = match doc.build_save_bytes() {
             Ok(bytes) => bytes,
             Err(err) => {
-                self.status = err;
+                self.set_status(err);
                 return;
             }
         };
         doc.saving = true;
+        let name = doc.name.clone();
         let path = doc.path.clone();
         let target = self.target.clone();
         let tx = self.tx.clone();
         let wake = self.wake.clone();
-        self.status = format!("saving {}…", doc.name);
+        self.set_status(format!("saving {name}…"));
         thread::spawn(move || {
             let result = backend::write_file(&target, &path, &bytes).map_err(|e| e.to_string());
             let _ = tx.send(SessionEvent::FileSaved { path, result });
@@ -337,6 +332,8 @@ impl CodeSession {
                     }
                 }
                 SessionEvent::FileSaved { path, result } => {
+                    let mut saved_notice = None;
+                    let mut reload_docx = None;
                     if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
                         doc.saving = false;
                         match result {
@@ -344,16 +341,21 @@ impl CodeSession {
                                 doc.mtime_ms = mtime_ms;
                                 doc.baseline = doc.text.clone();
                                 doc.dirty = false;
-                                self.status = format!("saved {}", doc.name);
+                                saved_notice = Some(format!("saved {}", doc.name));
                                 if doc.kind == DocKind::Docx {
-                                    let p = doc.path.clone();
-                                    self.fetch_file(p);
+                                    reload_docx = Some(doc.path.clone());
                                 }
                             }
                             Err(err) => {
-                                self.status = format!("save failed: {err}");
+                                saved_notice = Some(format!("save failed: {err}"));
                             }
                         }
+                    }
+                    if let Some(msg) = saved_notice {
+                        self.set_status(msg);
+                    }
+                    if let Some(p) = reload_docx {
+                        self.fetch_file(p);
                     }
                 }
                 SessionEvent::FsOpDone {
@@ -364,8 +366,8 @@ impl CodeSession {
                     rename_doc,
                 } => {
                     match message {
-                        Ok(msg) => self.status = msg,
-                        Err(err) => self.status = format!("error: {err}"),
+                        Ok(msg) => self.set_status(msg),
+                        Err(err) => self.set_status(format!("error: {err}")),
                     }
                     if let Some(dir) = refresh_dir {
                         self.load_dir(dir);
@@ -420,7 +422,7 @@ impl CodeSession {
                         if doc.kind == DocKind::Markdown
                             && doc.markdown_mode == MarkdownMode::Preview
                         {
-                            doc.markdown_mode = MarkdownMode::Split;
+                            doc.markdown_mode = MarkdownMode::Source;
                         } else if doc.kind == DocKind::Docx && doc.docx_mode == DocxMode::PageView {
                             doc.docx_mode = DocxMode::EditMarkdown;
                         }
@@ -440,12 +442,13 @@ impl CodeSession {
                 if self.docs.iter().all(|d| !d.dirty) {
                     close_code_view = true;
                 } else {
-                    self.status = "save edited files before closing".into();
+                    self.set_status("save edited files before closing");
                 }
             } else if ctx.input(|i| i.key_pressed(Key::Equals) || i.key_pressed(Key::Plus)) {
-                self.zoom_active(1.15);
+                // Gentle 1.1x zoom step matching the terminal (never double-zooms egui).
+                self.zoom_active(1.1);
             } else if ctx.input(|i| i.key_pressed(Key::Minus)) {
-                self.zoom_active(1.0 / 1.15);
+                self.zoom_active(1.0 / 1.1);
             } else if ctx.input(|i| i.key_pressed(Key::Num0)) {
                 self.reset_zoom_active();
             }
@@ -480,7 +483,7 @@ impl CodeSession {
                 _ => {}
             }
         }
-        self.font_size = (self.font_size * factor).clamp(10.0, 26.0);
+        self.doc_zoom = (self.doc_zoom * factor).clamp(0.7, 2.2);
     }
 
     fn reset_zoom_active(&mut self) {
@@ -507,19 +510,27 @@ impl CodeSession {
                 _ => {}
             }
         }
-        self.font_size = 13.5;
+        self.doc_zoom = 1.0;
     }
 
-    fn show(&mut self, ctx: &Context, pane_rect: Rect, pal: &CodePalette) -> bool {
+    fn show(&mut self, ctx: &Context, pane_rect: Rect, base_px: f32, pal: &CodePalette) -> bool {
         let mut close_requested = self.handle_shortcuts(ctx);
         let mut save_clicked = false;
-        let mut reload_clicked = false;
-        let mut open_quick_files = false;
-        let mut open_workspace_search = false;
         let mut request_close_idx: Option<usize> = None;
+
+        // Expire transient status toast
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|(_, expires)| Instant::now() >= *expires)
+        {
+            self.status = None;
+        }
 
         let total_w = pane_rect.width().max(100.0);
         let total_h = pane_rect.height().max(80.0);
+        let top_bar_h = (base_px * 2.15).clamp(30.0, 44.0);
+        let ui_px = (base_px * 0.88).clamp(13.0, 20.0);
 
         egui::Area::new(egui::Id::new("herdr-code-root"))
             .fixed_pos(pane_rect.min)
@@ -535,63 +546,43 @@ impl CodeSession {
                     ui.set_max_size(Vec2::new(total_w, total_h));
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                    // ── Top bar (matches Herdr's flat panel_bg tab strip) ──
+                    // ── Ultra-clean top bar: lighter-blue file tabs on left, minimal controls on right ──
                     Frame::NONE
                         .fill(pal.panel_bg)
                         .inner_margin(Margin::symmetric(8, 0))
                         .show(ui, |ui| {
-                            ui.set_min_size(Vec2::new(total_w - 16.0, TOP_BAR_HEIGHT));
-                            ui.set_max_size(Vec2::new(total_w - 16.0, TOP_BAR_HEIGHT));
+                            ui.set_min_size(Vec2::new(total_w - 16.0, top_bar_h));
+                            ui.set_max_size(Vec2::new(total_w - 16.0, top_bar_h));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
 
-                                // Right-aligned compact Herdr-style controls (never squished by long filenames)
-                                if flat_button(ui, "terminal ✕", false, true, pal)
+                                if flat_button(ui, "×", false, true, ui_px * 1.05, pal)
                                     .on_hover_text("Return to terminal (Ctrl+Q)")
                                     .clicked()
                                 {
                                     close_requested = true;
                                 }
-                                if flat_button(ui, "files", self.show_explorer, true, pal)
-                                    .on_hover_text("Toggle right file sidebar (Ctrl+B)")
+                                if flat_button(ui, "files", self.show_explorer, true, ui_px, pal)
+                                    .on_hover_text("Toggle files sidebar (Ctrl+B)")
                                     .clicked()
                                 {
                                     self.show_explorer = !self.show_explorer;
-                                }
-                                ui.label(RichText::new("│").color(pal.surface_dim));
-                                if flat_button(ui, "↻", false, !self.docs.is_empty(), pal)
-                                    .on_hover_text("Reload file (F5)")
-                                    .clicked()
-                                {
-                                    reload_clicked = true;
                                 }
                                 let can_save = self
                                     .docs
                                     .get(self.active_doc)
                                     .is_some_and(|d| d.is_editable() && d.dirty);
-                                if flat_button(ui, "save", can_save, can_save, pal)
-                                    .on_hover_text("Save (Ctrl+S)")
-                                    .clicked()
+                                if can_save
+                                    && flat_button(ui, "save", true, true, ui_px, pal)
+                                        .on_hover_text("Save (Ctrl+S)")
+                                        .clicked()
                                 {
                                     save_clicked = true;
                                 }
-                                if flat_button(ui, "search", false, true, pal)
-                                    .on_hover_text("Search workspace (Ctrl+Shift+F)")
-                                    .clicked()
-                                {
-                                    open_workspace_search = true;
-                                }
-                                if flat_button(ui, "open", false, true, pal)
-                                    .on_hover_text("Quick open (Ctrl+P)")
-                                    .clicked()
-                                {
-                                    open_quick_files = true;
-                                }
 
-                                // Remaining width on the left belongs strictly to scrollable file tabs
                                 let tabs_w = (ui.available_width() - 8.0).max(40.0);
                                 ui.allocate_ui_with_layout(
-                                    Vec2::new(tabs_w, TOP_BAR_HEIGHT),
+                                    Vec2::new(tabs_w, top_bar_h),
                                     Layout::left_to_right(Align::Center),
                                     |ui| {
                                         ui.set_clip_rect(ui.max_rect());
@@ -603,9 +594,10 @@ impl CodeSession {
                                             .show(ui, |ui| {
                                                 ui.horizontal_centered(|ui| {
                                                     ui.spacing_mut().item_spacing =
-                                                        Vec2::new(4.0, 0.0);
+                                                        Vec2::new(5.0, 0.0);
                                                     self.show_file_tabs(
                                                         ui,
+                                                        base_px,
                                                         pal,
                                                         &mut request_close_idx,
                                                     );
@@ -616,19 +608,18 @@ impl CodeSession {
                             });
                         });
 
-                    // 1px bottom border under top bar
                     let (top_div, _) =
                         ui.allocate_exact_size(Vec2::new(total_w, 1.0), Sense::hover());
                     ui.painter().rect_filled(top_div, 0.0, pal.surface_dim);
 
-                    // ── Main body: Document/Editor on LEFT, Explorer sidebar on RIGHT ──
-                    let body_h = (total_h - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT - 2.0).max(40.0);
+                    // ── Main body: Document/Code on LEFT, Files sidebar on RIGHT ──
+                    let body_h = (total_h - top_bar_h - 1.0).max(40.0);
                     let mut explorer_action: Option<ExplorerAction> = None;
 
-                    let splitter_w = if self.show_explorer { 3.0 } else { 0.0 };
+                    let splitter_w = if self.show_explorer { 4.0 } else { 0.0 };
                     let exp_w = if self.show_explorer {
                         self.explorer_width
-                            .clamp(170.0, (total_w * 0.42).max(170.0))
+                            .clamp(200.0, (total_w * 0.44).max(200.0))
                     } else {
                         0.0
                     };
@@ -640,7 +631,7 @@ impl CodeSession {
                         |ui| {
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
 
-                            // Left: active document / code viewer
+                            // Left: active document / editor
                             ui.allocate_ui_with_layout(
                                 Vec2::new(main_w, body_h),
                                 Layout::top_down(Align::Min),
@@ -648,22 +639,24 @@ impl CodeSession {
                                     ui.set_clip_rect(ui.max_rect());
                                     ui.set_min_size(Vec2::new(main_w, body_h));
                                     ui.set_max_size(Vec2::new(main_w, body_h));
-                                    self.show_active_document(ui, pal);
+                                    self.show_active_document(ui, base_px, pal);
                                 },
                             );
 
-                            // Right: draggable splitter + File Explorer sidebar
+                            // Right: draggable divider + Files sidebar
                             if self.show_explorer {
-                                let (sep_rect, sep_resp) = ui
-                                    .allocate_exact_size(Vec2::new(splitter_w, body_h), Sense::drag());
+                                let (sep_rect, sep_resp) = ui.allocate_exact_size(
+                                    Vec2::new(splitter_w, body_h),
+                                    Sense::drag(),
+                                );
                                 if sep_resp.dragged() {
                                     self.explorer_width = (self.explorer_width
                                         - sep_resp.drag_delta().x)
-                                        .clamp(170.0, (total_w * 0.45).max(180.0));
+                                        .clamp(200.0, (total_w * 0.48).max(200.0));
                                 }
                                 let line_color = if sep_resp.hovered() || sep_resp.dragged() {
                                     ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                                    pal.accent
+                                    pal.tab_active_bg
                                 } else {
                                     pal.surface_dim
                                 };
@@ -682,7 +675,8 @@ impl CodeSession {
                                         ui.set_clip_rect(ui.max_rect());
                                         ui.set_min_size(Vec2::new(exp_w, body_h));
                                         ui.set_max_size(Vec2::new(exp_w, body_h));
-                                        explorer_action = self.explorer.show(ui, active_path, pal);
+                                        explorer_action =
+                                            self.explorer.show(ui, active_path, base_px, pal);
                                     },
                                 );
                             }
@@ -692,68 +686,34 @@ impl CodeSession {
                     if let Some(action) = explorer_action {
                         self.handle_explorer_action(action);
                     }
-
-                    // 1px top border above status bar
-                    let (bot_div, _) =
-                        ui.allocate_exact_size(Vec2::new(total_w, 1.0), Sense::hover());
-                    ui.painter().rect_filled(bot_div, 0.0, pal.surface_dim);
-
-                    // ── Bottom status bar ──
-                    Frame::NONE
-                        .fill(pal.panel_bg)
-                        .inner_margin(Margin::symmetric(10, 0))
-                        .show(ui, |ui| {
-                            ui.set_min_size(Vec2::new(total_w - 20.0, STATUS_BAR_HEIGHT));
-                            ui.set_max_size(Vec2::new(total_w - 20.0, STATUS_BAR_HEIGHT));
-                            ui.horizontal_centered(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
-                                let badge = match &self.target {
-                                    BackendTarget::Local => self.endpoint_label.to_lowercase(),
-                                    BackendTarget::Ssh(host) => format!("ssh:{host}"),
-                                };
-                                ui.label(
-                                    RichText::new(badge)
-                                        .font(FontId::monospace(11.5))
-                                        .color(pal.accent),
-                                );
-                                ui.label(RichText::new("│").color(pal.surface_dim));
-                                let path_text = self
-                                    .docs
-                                    .get(self.active_doc)
-                                    .map(|d| d.path.as_str())
-                                    .unwrap_or(&self.explorer.root);
-                                let max_chars = ((total_w - 260.0) / 7.5).clamp(24.0, 110.0) as usize;
-                                ui.label(
-                                    RichText::new(path_tail(path_text, max_chars))
-                                        .font(FontId::monospace(11.5))
-                                        .color(pal.overlay1),
-                                )
-                                .on_hover_text(path_text);
-                                if !self.status.is_empty() {
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(&self.status)
-                                                .font(FontId::monospace(11.5))
-                                                .color(pal.yellow),
-                                        );
-                                    });
-                                }
-                            });
-                        });
                 });
             });
 
+        // Subtle transient toast (only shown briefly on save / fs error)
+        if let Some((msg, _)) = &self.status {
+            let toast_pos = Pos2::new(pane_rect.min.x + 14.0, pane_rect.max.y - 34.0);
+            egui::Area::new(egui::Id::new("herdr-code-toast"))
+                .fixed_pos(toast_pos)
+                .order(Order::Foreground)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    Frame::NONE
+                        .fill(pal.panel_bg)
+                        .stroke(Stroke::new(1.0, pal.surface1))
+                        .corner_radius(CornerRadius::same(2))
+                        .inner_margin(Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(msg)
+                                    .font(FontId::monospace(ui_px * 0.9))
+                                    .color(pal.yellow),
+                            );
+                        });
+                });
+        }
+
         if save_clicked {
             self.save_active();
-        }
-        if reload_clicked {
-            self.reload_active();
-        }
-        if open_quick_files {
-            self.start_search(SearchKind::Files);
-        }
-        if open_workspace_search {
-            self.start_search(SearchKind::Workspace);
         }
         if let Some(idx) = request_close_idx {
             if self.docs.get(idx).is_some_and(|d| d.dirty) {
@@ -763,9 +723,9 @@ impl CodeSession {
             }
         }
 
-        self.show_search_modal(ctx, pane_rect, pal);
-        self.show_tree_modal(ctx, pane_rect, pal);
-        self.show_close_confirm_modal(ctx, pane_rect, pal);
+        self.show_search_modal(ctx, pane_rect, base_px, pal);
+        self.show_tree_modal(ctx, pane_rect, base_px, pal);
+        self.show_close_confirm_modal(ctx, pane_rect, base_px, pal);
 
         close_requested
     }
@@ -773,10 +733,17 @@ impl CodeSession {
     fn show_file_tabs(
         &mut self,
         ui: &mut Ui,
+        base_px: f32,
         pal: &CodePalette,
         request_close_idx: &mut Option<usize>,
     ) {
-        let font = FontId::monospace(12.0);
+        let tab_px = (base_px * 0.88).clamp(12.5, 19.0);
+        let tab_h = (base_px * 1.55).clamp(22.0, 32.0);
+        let tab_min_w = (base_px * 5.2).clamp(80.0, 110.0);
+        let tab_max_w = (base_px * 13.0).clamp(180.0, 240.0);
+        let font = FontId::monospace(tab_px);
+        let active_font = FontId::new(tab_px, mono_bold());
+
         for idx in 0..self.docs.len() {
             let is_active = idx == self.active_doc;
             let dirty = self.docs[idx].dirty;
@@ -785,16 +752,16 @@ impl CodeSession {
             } else {
                 self.docs[idx].name.clone()
             };
+            let chosen_font = if is_active { &active_font } else { &font };
             let text_w = ui.fonts(|f| {
-                f.layout_no_wrap(raw_label.clone(), font.clone(), Color32::WHITE)
+                f.layout_no_wrap(raw_label.clone(), chosen_font.clone(), Color32::WHITE)
                     .size()
                     .x
             });
-            // Uniform bounded tab width so long filenames truncate cleanly instead of stretching/squishing.
-            let close_w = 18.0;
+            let close_w = tab_px * 1.5;
             let pad_x = 10.0;
-            let tab_w = (text_w + close_w + pad_x * 2.0).clamp(TAB_MIN_WIDTH, TAB_MAX_WIDTH);
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, TAB_HEIGHT), Sense::click());
+            let tab_w = (text_w + close_w + pad_x * 2.0).clamp(tab_min_w, tab_max_w);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, tab_h), Sense::click());
 
             let close_rect = Rect::from_min_max(
                 Pos2::new(rect.max.x - close_w - 2.0, rect.min.y),
@@ -802,46 +769,46 @@ impl CodeSession {
             );
             let pointer_in_close = resp.hover_pos().is_some_and(|pos| close_rect.contains(pos));
 
+            // Lighter blue active tab & soft blue-tinted inactive tabs to clearly
+            // differentiate opened files from Herdr's darker top terminal tabs.
             let bg = if is_active {
-                pal.accent
+                pal.tab_active_bg
             } else if resp.hovered() {
-                pal.surface1
+                pal.tab_hover_bg
             } else {
-                pal.surface0
+                pal.tab_inactive_bg
             };
             let fg = if is_active {
-                pal.accent_fg
-            } else if resp.hovered() {
-                pal.text
+                pal.tab_active_fg
             } else {
-                pal.overlay1
+                pal.text
             };
             ui.painter().rect_filled(rect, CornerRadius::same(2), bg);
 
             let avail_text_w = (tab_w - close_w - pad_x - 6.0).max(16.0);
-            let shown = truncate_to_width(ui, &raw_label, &font, avail_text_w);
+            let shown = truncate_to_width(ui, &raw_label, chosen_font, avail_text_w);
             ui.painter().text(
-                Pos2::new(rect.min.x + 8.0, rect.center().y),
+                Pos2::new(rect.min.x + 9.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 shown,
-                font.clone(),
+                chosen_font.clone(),
                 fg,
             );
             ui.painter().text(
                 close_rect.center(),
                 Align2::CENTER_CENTER,
                 "×",
-                FontId::monospace(12.5),
+                FontId::monospace(tab_px * 1.05),
                 if pointer_in_close {
                     if is_active {
-                        pal.accent_fg
+                        pal.tab_active_fg
                     } else {
                         pal.red
                     }
                 } else if is_active {
-                    pal.accent_fg
+                    pal.tab_active_fg
                 } else {
-                    pal.overlay0
+                    pal.overlay1
                 },
             );
 
@@ -862,15 +829,16 @@ impl CodeSession {
         }
     }
 
-    fn show_active_document(&mut self, ui: &mut Ui, pal: &CodePalette) {
-        let font_size = self.font_size;
+    fn show_active_document(&mut self, ui: &mut Ui, base_px: f32, pal: &CodePalette) {
+        let doc_font_px = (base_px * 0.96 * self.doc_zoom).clamp(11.0, 32.0);
+        let ui_px = (base_px * 0.85).clamp(12.0, 18.0);
         let Some(doc) = self.docs.get_mut(self.active_doc) else {
             Frame::NONE.fill(pal.bg).show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.centered_and_justified(|ui| {
                     ui.label(
-                        RichText::new("select a file on the right, or press ctrl+p")
-                            .font(FontId::monospace(13.0))
+                        RichText::new("select a file on the right")
+                            .font(FontId::monospace(base_px * 0.92))
                             .color(pal.overlay0),
                     );
                 });
@@ -886,7 +854,7 @@ impl CodeSession {
                         ui.spinner();
                         ui.label(
                             RichText::new(format!("Loading {}…", doc.name))
-                                .font(FontId::monospace(12.5))
+                                .font(FontId::monospace(base_px * 0.9))
                                 .color(pal.overlay1),
                         );
                     });
@@ -909,15 +877,16 @@ impl CodeSession {
         match doc.kind {
             DocKind::Pdf => {
                 if let Some(paged) = doc.paged.as_mut() {
-                    paged.show(ui, true, pal);
+                    paged.show(ui, true, base_px, pal);
                 }
             }
             DocKind::Image => {
                 if let Some(img) = doc.image.as_mut() {
-                    img.show(ui, pal);
+                    img.show(ui, base_px, pal);
                 }
             }
             DocKind::Markdown => {
+                // Minimal 2-button toggle: preview | source
                 Frame::NONE
                     .fill(pal.panel_bg)
                     .inner_margin(Margin::symmetric(10, 4))
@@ -929,6 +898,7 @@ impl CodeSession {
                                 "preview",
                                 doc.markdown_mode == MarkdownMode::Preview,
                                 true,
+                                ui_px,
                                 pal,
                             )
                             .clicked()
@@ -937,35 +907,15 @@ impl CodeSession {
                             }
                             if flat_button(
                                 ui,
-                                "split",
-                                doc.markdown_mode == MarkdownMode::Split,
-                                true,
-                                pal,
-                            )
-                            .clicked()
-                            {
-                                doc.markdown_mode = MarkdownMode::Split;
-                            }
-                            if flat_button(
-                                ui,
                                 "source",
                                 doc.markdown_mode == MarkdownMode::Source,
                                 true,
+                                ui_px,
                                 pal,
                             )
                             .clicked()
                             {
                                 doc.markdown_mode = MarkdownMode::Source;
-                            }
-                            ui.label(RichText::new("│").color(pal.surface_dim));
-                            if flat_button(ui, "find", doc.editor.find_open, true, pal)
-                                .on_hover_text("Find in file (Ctrl+F)")
-                                .clicked()
-                            {
-                                if doc.markdown_mode == MarkdownMode::Preview {
-                                    doc.markdown_mode = MarkdownMode::Split;
-                                }
-                                doc.editor.open_find();
                             }
                         });
                     });
@@ -981,68 +931,19 @@ impl CodeSession {
                                 .id_salt(("md-preview", &doc.path))
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    doc.markdown_cache.show(ui, font_size, pal);
+                                    doc.markdown_cache.show(ui, doc_font_px, pal);
                                 });
                         });
                     }
                     MarkdownMode::Source => {
                         let id = doc.path.clone();
-                        let ext = doc.ext.clone();
+                        let name = doc.name.clone();
                         if doc
                             .editor
-                            .show(ui, &id, &ext, &mut doc.text, font_size, false, pal)
+                            .show(ui, &id, &name, &mut doc.text, doc_font_px, false, pal)
                         {
                             doc.dirty = doc.text != doc.baseline;
                         }
-                    }
-                    MarkdownMode::Split => {
-                        let total = ui.available_size();
-                        let half = (total.x * 0.5 - 1.0).max(100.0);
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(half, total.y),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_clip_rect(ui.max_rect());
-                                    ui.set_min_size(Vec2::new(half, total.y));
-                                    ui.set_max_size(Vec2::new(half, total.y));
-                                    let id = doc.path.clone();
-                                    let ext = doc.ext.clone();
-                                    if doc.editor.show(
-                                        ui,
-                                        &id,
-                                        &ext,
-                                        &mut doc.text,
-                                        font_size,
-                                        false,
-                                        pal,
-                                    ) {
-                                        doc.dirty = doc.text != doc.baseline;
-                                    }
-                                },
-                            );
-                            let (vdiv, _) =
-                                ui.allocate_exact_size(Vec2::new(1.0, total.y), Sense::hover());
-                            ui.painter().rect_filled(vdiv, 0.0, pal.surface_dim);
-                            let right_w = (total.x - half - 1.0).max(100.0);
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(right_w, total.y),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_clip_rect(ui.max_rect());
-                                    doc.markdown_cache.parse_if_needed(&doc.text);
-                                    Frame::NONE.fill(pal.bg).show(ui, |ui| {
-                                        ScrollArea::vertical()
-                                            .id_salt(("md-split-preview", &doc.path))
-                                            .auto_shrink([false, false])
-                                            .show(ui, |ui| {
-                                                doc.markdown_cache.show(ui, font_size, pal);
-                                            });
-                                    });
-                                },
-                            );
-                        });
                     }
                 }
             }
@@ -1056,9 +957,10 @@ impl CodeSession {
                         ui.horizontal(|ui| {
                             if flat_button(
                                 ui,
-                                "page view",
+                                "pages",
                                 doc.docx_mode == DocxMode::PageView,
                                 true,
+                                ui_px,
                                 pal,
                             )
                             .clicked()
@@ -1070,22 +972,15 @@ impl CodeSession {
                             }
                             if flat_button(
                                 ui,
-                                "edit markdown",
+                                "edit",
                                 doc.docx_mode == DocxMode::EditMarkdown,
                                 true,
+                                ui_px,
                                 pal,
                             )
                             .clicked()
                             {
                                 doc.docx_mode = DocxMode::EditMarkdown;
-                            }
-                            if doc.dirty {
-                                ui.label(RichText::new("│").color(pal.surface_dim));
-                                ui.label(
-                                    RichText::new("edited · ctrl+s patches docx")
-                                        .font(FontId::monospace(11.5))
-                                        .color(pal.yellow),
-                                );
                             }
                         });
                     });
@@ -1103,14 +998,14 @@ impl CodeSession {
                 match doc.docx_mode {
                     DocxMode::PageView => {
                         if let Some(paged) = doc.paged.as_mut() {
-                            paged.show(ui, false, pal);
+                            paged.show(ui, false, base_px, pal);
                         }
                     }
                     DocxMode::EditMarkdown => {
                         let id = doc.path.clone();
                         if doc
                             .editor
-                            .show(ui, &id, "md", &mut doc.text, font_size, false, pal)
+                            .show(ui, &id, "md", &mut doc.text, doc_font_px, false, pal)
                         {
                             doc.dirty = doc.text != doc.baseline;
                         }
@@ -1119,10 +1014,10 @@ impl CodeSession {
             }
             DocKind::Code => {
                 let id = doc.path.clone();
-                let ext = doc.ext.clone();
+                let name = doc.name.clone();
                 if doc
                     .editor
-                    .show(ui, &id, &ext, &mut doc.text, font_size, false, pal)
+                    .show(ui, &id, &name, &mut doc.text, doc_font_px, false, pal)
                 {
                     doc.dirty = doc.text != doc.baseline;
                 }
@@ -1166,36 +1061,43 @@ impl CodeSession {
         }
     }
 
-    fn show_search_modal(&mut self, ctx: &Context, pane_rect: Rect, pal: &CodePalette) {
+    fn show_search_modal(
+        &mut self,
+        ctx: &Context,
+        pane_rect: Rect,
+        base_px: f32,
+        pal: &CodePalette,
+    ) {
         let Some(modal) = self.search_modal.as_mut() else {
             return;
         };
         let mut close = false;
         let mut query_changed = false;
         let mut chosen: Option<(String, Option<usize>)> = None;
+        let ui_px = (base_px * 0.88).clamp(12.5, 19.0);
 
         let title = match modal.kind {
             SearchKind::Files => "open file",
             SearchKind::Workspace => "search workspace",
         };
-        let width = (pane_rect.width() * 0.62).clamp(320.0, 640.0);
-        let pos = Pos2::new(pane_rect.center().x - width * 0.5, pane_rect.min.y + 40.0);
+        let width = (pane_rect.width() * 0.62).clamp(340.0, 680.0);
+        let pos = Pos2::new(pane_rect.center().x - width * 0.5, pane_rect.min.y + 42.0);
 
         egui::Window::new(
             RichText::new(title)
-                .font(FontId::monospace(12.5))
+                .font(FontId::monospace(ui_px))
                 .color(pal.text),
         )
         .fixed_pos(pos)
-        .fixed_size(Vec2::new(width, 360.0))
+        .fixed_size(Vec2::new(width, 380.0))
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let resp = ui.add(
                     TextEdit::singleline(&mut modal.query)
-                        .font(FontId::monospace(12.5))
-                        .desired_width(ui.available_width() - 28.0)
+                        .font(FontId::monospace(ui_px))
+                        .desired_width(ui.available_width() - 32.0)
                         .hint_text(match modal.kind {
                             SearchKind::Files => "type file name…",
                             SearchKind::Workspace => "search text across files…",
@@ -1208,7 +1110,7 @@ impl CodeSession {
                 if resp.changed() {
                     query_changed = true;
                 }
-                if flat_button(ui, "✕", false, true, pal).clicked() {
+                if flat_button(ui, "×", false, true, ui_px, pal).clicked() {
                     close = true;
                 }
             });
@@ -1236,7 +1138,8 @@ impl CodeSession {
             } else if let Some(err) = &modal.error {
                 ui.colored_label(pal.red, err);
             } else {
-                let font = FontId::monospace(12.0);
+                let font = FontId::monospace(ui_px * 0.95);
+                let row_h = (ui_px * 1.75).clamp(24.0, 34.0);
                 let row_w = ui.available_width();
                 ScrollArea::vertical()
                     .id_salt("code-search-hits")
@@ -1251,7 +1154,7 @@ impl CodeSession {
                                 hit.rel_path.clone()
                             };
                             let (rect, resp) =
-                                ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
+                                ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
                             if selected || resp.hovered() {
                                 ui.painter().rect_filled(
                                     rect,
@@ -1264,9 +1167,9 @@ impl CodeSession {
                                 );
                             }
                             let shown =
-                                truncate_to_width(ui, &label, &font, (row_w - 12.0).max(20.0));
+                                truncate_to_width(ui, &label, &font, (row_w - 14.0).max(20.0));
                             ui.painter().text(
-                                Pos2::new(rect.min.x + 6.0, rect.center().y),
+                                Pos2::new(rect.min.x + 8.0, rect.center().y),
                                 Align2::LEFT_CENTER,
                                 shown,
                                 font.clone(),
@@ -1292,12 +1195,13 @@ impl CodeSession {
         }
     }
 
-    fn show_tree_modal(&mut self, ctx: &Context, pane_rect: Rect, pal: &CodePalette) {
+    fn show_tree_modal(&mut self, ctx: &Context, pane_rect: Rect, base_px: f32, pal: &CodePalette) {
         let Some(modal) = self.tree_modal.as_mut() else {
             return;
         };
         let mut cancel = false;
         let mut confirm = false;
+        let ui_px = (base_px * 0.88).clamp(12.5, 19.0);
 
         let title = match modal {
             TreeModal::NewFile { .. } => "new file",
@@ -1305,15 +1209,15 @@ impl CodeSession {
             TreeModal::Rename { .. } => "rename",
             TreeModal::Delete { .. } => "delete",
         };
-        let width = 340.0;
+        let width = 360.0;
         let pos = Pos2::new(pane_rect.center().x - width * 0.5, pane_rect.min.y + 80.0);
         egui::Window::new(
             RichText::new(title)
-                .font(FontId::monospace(12.5))
+                .font(FontId::monospace(ui_px))
                 .color(pal.text),
         )
         .fixed_pos(pos)
-        .fixed_size(Vec2::new(width, 96.0))
+        .fixed_size(Vec2::new(width, 108.0))
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
@@ -1323,7 +1227,7 @@ impl CodeSession {
                 | TreeModal::Rename { name, focus, .. } => {
                     let resp = ui.add(
                         TextEdit::singleline(name)
-                            .font(FontId::monospace(12.5))
+                            .font(FontId::monospace(ui_px))
                             .desired_width(ui.available_width()),
                     );
                     if *focus {
@@ -1346,10 +1250,10 @@ impl CodeSession {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if flat_button(ui, "confirm", true, true, pal).clicked() {
+                if flat_button(ui, "confirm", true, true, ui_px, pal).clicked() {
                     confirm = true;
                 }
-                if flat_button(ui, "cancel", false, true, pal).clicked() {
+                if flat_button(ui, "cancel", false, true, ui_px, pal).clicked() {
                     cancel = true;
                 }
             });
@@ -1454,7 +1358,13 @@ impl CodeSession {
         }
     }
 
-    fn show_close_confirm_modal(&mut self, ctx: &Context, pane_rect: Rect, pal: &CodePalette) {
+    fn show_close_confirm_modal(
+        &mut self,
+        ctx: &Context,
+        pane_rect: Rect,
+        base_px: f32,
+        pal: &CodePalette,
+    ) {
         let Some(idx) = self.close_confirm else {
             return;
         };
@@ -1464,25 +1374,26 @@ impl CodeSession {
         };
         let mut discard = false;
         let mut cancel = false;
-        let width = 320.0;
+        let ui_px = (base_px * 0.88).clamp(12.5, 19.0);
+        let width = 340.0;
         let pos = Pos2::new(pane_rect.center().x - width * 0.5, pane_rect.min.y + 90.0);
         egui::Window::new(
             RichText::new("unsaved changes")
-                .font(FontId::monospace(12.5))
+                .font(FontId::monospace(ui_px))
                 .color(pal.text),
         )
         .fixed_pos(pos)
-        .fixed_size(Vec2::new(width, 92.0))
+        .fixed_size(Vec2::new(width, 100.0))
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
             ui.label(RichText::new(format!("\"{name}\" has unsaved changes.")).color(pal.subtext0));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if flat_button(ui, "discard & close", true, true, pal).clicked() {
+                if flat_button(ui, "discard & close", true, true, ui_px, pal).clicked() {
                     discard = true;
                 }
-                if flat_button(ui, "cancel", false, true, pal).clicked()
+                if flat_button(ui, "cancel", false, true, ui_px, pal).clicked()
                     || ui.input(|i| i.key_pressed(Key::Escape))
                 {
                     cancel = true;
@@ -1516,6 +1427,11 @@ impl CodeViewManager {
     }
 
     pub(crate) fn configure_egui(ctx: &Context, mono_family: &str) {
+        // Ensure egui's built-in Ctrl+/Ctrl- UI zoom is always off.
+        ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+        });
+
         let mut fonts = FontDefinitions::default();
         if let Some(bytes) = load_fc_font("sans-serif") {
             fonts
@@ -1527,6 +1443,22 @@ impl CodeViewManager {
                 .or_default()
                 .insert(0, "system-sans".into());
         }
+        // Real bold proportional font for Markdown headings, **bold** runs, and table headers
+        let sans_bold_bytes =
+            load_fc_font("sans-serif:bold").or_else(|| load_fc_font("sans-serif"));
+        if let Some(bytes) = sans_bold_bytes {
+            fonts.font_data.insert(
+                "system-sans-bold".into(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
+            let mut chain = vec!["system-sans-bold".to_owned()];
+            if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+                chain.extend(prop.iter().cloned());
+            }
+            fonts
+                .families
+                .insert(FontFamily::Name("sans-bold".into()), chain);
+        }
         if let Some(bytes) = load_fc_font(mono_family).or_else(|| load_fc_font("monospace")) {
             fonts
                 .font_data
@@ -1536,6 +1468,24 @@ impl CodeViewManager {
                 .entry(FontFamily::Monospace)
                 .or_default()
                 .insert(0, "system-mono".into());
+        }
+        // Real bold monospace font for active tabs, folders, and bold syntax tokens
+        let mono_bold_pattern = format!("{mono_family}:bold");
+        let mono_bold_bytes = load_fc_font(&mono_bold_pattern)
+            .or_else(|| load_fc_font("monospace:bold"))
+            .or_else(|| load_fc_font(mono_family));
+        if let Some(bytes) = mono_bold_bytes {
+            fonts.font_data.insert(
+                "system-mono-bold".into(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
+            let mut chain = vec!["system-mono-bold".to_owned()];
+            if let Some(mono) = fonts.families.get(&FontFamily::Monospace) {
+                chain.extend(mono.iter().cloned());
+            }
+            fonts
+                .families
+                .insert(FontFamily::Name("mono-bold".into()), chain);
         }
         ctx.set_fonts(fonts);
     }
@@ -1550,9 +1500,9 @@ impl CodeViewManager {
             Some(host) => BackendTarget::Ssh(host),
             None => BackendTarget::Local,
         };
-        self.sessions.entry(key).or_insert_with(|| {
-            CodeSession::new(req.endpoint_label, target, req.root_dir, self.wake.clone())
-        });
+        self.sessions
+            .entry(key)
+            .or_insert_with(|| CodeSession::new(target, req.root_dir, self.wake.clone()));
     }
 
     pub(crate) fn sync_context(&mut self, ctx: &ShellContext) {
@@ -1574,15 +1524,8 @@ impl CodeViewManager {
             None => BackendTarget::Local,
         };
         let root_dir = ctx.tab_cwd.clone().unwrap_or_else(|| ".".to_owned());
-        self.sessions.insert(
-            key,
-            CodeSession::new(
-                ctx.endpoint_label.clone(),
-                target,
-                root_dir,
-                self.wake.clone(),
-            ),
-        );
+        self.sessions
+            .insert(key, CodeSession::new(target, root_dir, self.wake.clone()));
     }
 
     fn active_key(shell: &ShellContext) -> Option<TabKey> {
@@ -1613,6 +1556,7 @@ impl CodeViewManager {
         ctx: &Context,
         shell: &ShellContext,
         theme: &Theme,
+        base_px: f32,
         pane_rect: Rect,
     ) -> bool {
         let pal = CodePalette::from_shell(&shell.palette, theme);
@@ -1626,7 +1570,7 @@ impl CodeViewManager {
         let Some(session) = self.sessions.get_mut(&key) else {
             return false;
         };
-        let close = session.show(ctx, pane_rect, &pal);
+        let close = session.show(ctx, pane_rect, base_px, &pal);
         if close {
             self.sessions.remove(&key);
             if shell.is_legacy_code_tab {

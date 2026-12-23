@@ -4,11 +4,13 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use egui::text::LayoutJob;
-use egui::{Color32, FontId, Frame, Margin, RichText, Stroke, TextEdit, TextFormat, Ui};
+use egui::{
+    Color32, FontFamily, FontId, Frame, Margin, RichText, Stroke, TextEdit, TextFormat, Ui,
+};
 
-use crate::editor::highlight::highlight_text_by_extension;
+use crate::editor::highlight::highlight_styled_lines;
 
-use super::palette::{flat_button, CodePalette};
+use super::palette::{flat_button, mono_bold, CodePalette};
 
 pub(crate) struct CodeEditorState {
     pub(crate) find_open: bool,
@@ -45,7 +47,7 @@ impl CodeEditorState {
         &mut self,
         ui: &mut Ui,
         id_salt: &str,
-        ext: &str,
+        file_name_or_ext: &str,
         text: &mut String,
         font_size: f32,
         read_only: bool,
@@ -65,22 +67,23 @@ impl CodeEditorState {
         }
 
         if self.find_open {
+            let ui_px = (font_size * 0.88).clamp(12.0, 18.0);
             Frame::NONE
                 .fill(pal.panel_bg)
                 .stroke(Stroke::new(1.0, pal.surface_dim))
-                .inner_margin(Margin::symmetric(10, 4))
+                .inner_margin(Margin::symmetric(10, 5))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("find")
-                                .font(FontId::monospace(12.0))
+                                .font(FontId::monospace(ui_px))
                                 .color(pal.overlay0),
                         );
                         let resp = ui.add(
                             TextEdit::singleline(&mut self.find_query)
-                                .font(FontId::monospace(12.0))
-                                .desired_width(220.0)
+                                .font(FontId::monospace(ui_px))
+                                .desired_width(240.0)
                                 .hint_text("search in file…"),
                         );
                         if self.focus_find {
@@ -105,12 +108,14 @@ impl CodeEditorState {
                             self.find_index = 0;
                             self.jump_to_line = Some(byte_offset_to_line(text, matches[0].0));
                         }
-                        if flat_button(ui, "◀", false, !matches.is_empty(), pal).clicked() {
+                        if flat_button(ui, "◀", false, !matches.is_empty(), ui_px, pal).clicked()
+                        {
                             self.find_index = (self.find_index + matches.len() - 1) % matches.len();
                             self.jump_to_line =
                                 Some(byte_offset_to_line(text, matches[self.find_index].0));
                         }
-                        if flat_button(ui, "▶", false, !matches.is_empty(), pal).clicked() {
+                        if flat_button(ui, "▶", false, !matches.is_empty(), ui_px, pal).clicked()
+                        {
                             self.find_index = (self.find_index + 1) % matches.len();
                             self.jump_to_line =
                                 Some(byte_offset_to_line(text, matches[self.find_index].0));
@@ -124,10 +129,10 @@ impl CodeEditorState {
                         };
                         ui.label(
                             RichText::new(count_label)
-                                .font(FontId::monospace(11.5))
+                                .font(FontId::monospace(ui_px * 0.92))
                                 .color(pal.overlay1),
                         );
-                        if flat_button(ui, "✕", false, true, pal).clicked()
+                        if flat_button(ui, "×", false, true, ui_px, pal).clicked()
                             || ui.input(|i| i.key_pressed(egui::Key::Escape))
                         {
                             self.find_open = false;
@@ -139,7 +144,7 @@ impl CodeEditorState {
         let line_count = text.bytes().filter(|&b| b == b'\n').count() + 1;
         let line_height = ui.fonts(|f| f.row_height(&FontId::monospace(font_size)));
         let gutter_digits = line_count.to_string().len().max(3);
-        let gutter_width = (gutter_digits as f32 * font_size * 0.62) + 18.0;
+        let gutter_width = (gutter_digits as f32 * font_size * 0.62) + 20.0;
 
         let key = (
             hash_str(text),
@@ -148,7 +153,14 @@ impl CodeEditorState {
             self.find_index,
         );
         if self.cached_key != key || self.cached_job.is_none() {
-            let job = build_highlighted_job(ext, text, font_size, &matches, self.find_index, pal);
+            let job = build_highlighted_job(
+                file_name_or_ext,
+                text,
+                font_size,
+                &matches,
+                self.find_index,
+                pal,
+            );
             self.cached_key = key;
             self.cached_job = Some(job);
         }
@@ -168,10 +180,10 @@ impl CodeEditorState {
                     Frame::NONE
                         .fill(pal.panel_bg)
                         .inner_margin(Margin {
-                            left: 8,
-                            right: 10,
-                            top: 6,
-                            bottom: 6,
+                            left: 10,
+                            right: 12,
+                            top: 8,
+                            bottom: 8,
                         })
                         .show(ui, |ui| {
                             ui.set_min_width(gutter_width);
@@ -204,7 +216,7 @@ impl CodeEditorState {
                                 job.clone()
                             } else {
                                 build_highlighted_job(
-                                    ext,
+                                    file_name_or_ext,
                                     buf.as_str(),
                                     font_size,
                                     &[],
@@ -213,7 +225,14 @@ impl CodeEditorState {
                                 )
                             }
                         } else {
-                            build_highlighted_job(ext, buf.as_str(), font_size, &[], 0, &pal_copy)
+                            build_highlighted_job(
+                                file_name_or_ext,
+                                buf.as_str(),
+                                font_size,
+                                &[],
+                                0,
+                                &pal_copy,
+                            )
                         };
                         ui.fonts(|f| f.layout_job(job))
                     };
@@ -224,10 +243,10 @@ impl CodeEditorState {
                         .lock_focus(true)
                         .frame(false)
                         .margin(Margin {
-                            left: 10,
-                            right: 16,
-                            top: 6,
-                            bottom: 24,
+                            left: 12,
+                            right: 18,
+                            top: 8,
+                            bottom: 28,
                         })
                         .desired_width(avail_w)
                         .desired_rows((avail_h / line_height.max(1.0)).ceil() as usize)
@@ -300,7 +319,7 @@ fn byte_offset_to_line(text: &str, offset: usize) -> usize {
 }
 
 fn build_highlighted_job(
-    ext: &str,
+    file_name_or_ext: &str,
     text: &str,
     font_size: f32,
     matches: &[(usize, usize)],
@@ -309,15 +328,16 @@ fn build_highlighted_job(
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    let font = FontId::monospace(font_size);
 
     if text.len() > 512 * 1024 {
+        let font = FontId::monospace(font_size);
         append_with_matches(
             &mut job,
             text,
             0,
             pal.text,
             &font,
+            false,
             matches,
             active_match,
             pal,
@@ -325,30 +345,37 @@ fn build_highlighted_job(
         return job;
     }
 
-    let lines = highlight_text_by_extension(ext, text);
+    let lines = highlight_styled_lines(file_name_or_ext, text);
     let mut cursor = 0usize;
     for (idx, segs) in lines.iter().enumerate() {
         if idx > 0 {
-            job.append("\n", 0.0, TextFormat::simple(font.clone(), pal.text));
+            job.append(
+                "\n",
+                0.0,
+                TextFormat::simple(FontId::monospace(font_size), pal.text),
+            );
             cursor += 1;
         }
-        for (seg, rgb) in segs {
-            let color = if *rgb == [204, 204, 204] {
-                pal.text
+        for seg in segs {
+            let color = Color32::from_rgb(seg.rgb[0], seg.rgb[1], seg.rgb[2]);
+            let family = if seg.bold {
+                mono_bold()
             } else {
-                Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+                FontFamily::Monospace
             };
+            let font = FontId::new(font_size, family);
             append_with_matches(
                 &mut job,
-                seg,
+                &seg.text,
                 cursor,
                 color,
                 &font,
+                seg.italic,
                 matches,
                 active_match,
                 pal,
             );
-            cursor += seg.len();
+            cursor += seg.text.len();
         }
     }
     job
@@ -361,6 +388,7 @@ fn append_with_matches(
     seg_start: usize,
     fg: Color32,
     font: &FontId,
+    italic: bool,
     matches: &[(usize, usize)],
     active_match: usize,
     pal: &CodePalette,
@@ -368,8 +396,14 @@ fn append_with_matches(
     if seg.is_empty() {
         return;
     }
+    let make_fmt = |color: Color32, bg: Color32| {
+        let mut fmt = TextFormat::simple(font.clone(), color);
+        fmt.italics = italic;
+        fmt.background = bg;
+        fmt
+    };
     if matches.is_empty() {
-        job.append(seg, 0.0, TextFormat::simple(font.clone(), fg));
+        job.append(seg, 0.0, make_fmt(fg, Color32::TRANSPARENT));
         return;
     }
     let seg_end = seg_start + seg.len();
@@ -385,29 +419,21 @@ fn append_with_matches(
         let overlap_end = m_end.min(seg_end);
         if overlap_start > pos {
             let slice = &seg[pos - seg_start..overlap_start - seg_start];
-            job.append(slice, 0.0, TextFormat::simple(font.clone(), fg));
+            job.append(slice, 0.0, make_fmt(fg, Color32::TRANSPARENT));
         }
         if overlap_end > overlap_start {
             let slice = &seg[overlap_start - seg_start..overlap_end - seg_start];
-            let mut fmt = TextFormat::simple(
-                font.clone(),
-                if idx == active_match {
-                    pal.accent_fg
-                } else {
-                    pal.text
-                },
-            );
-            fmt.background = if idx == active_match {
-                pal.accent
+            let (color, bg) = if idx == active_match {
+                (pal.tab_active_fg, pal.tab_active_bg)
             } else {
-                pal.selection_bg
+                (pal.text, pal.selection_bg)
             };
-            job.append(slice, 0.0, fmt);
+            job.append(slice, 0.0, make_fmt(color, bg));
             pos = overlap_end;
         }
     }
     if pos < seg_end {
         let slice = &seg[pos - seg_start..];
-        job.append(slice, 0.0, TextFormat::simple(font.clone(), fg));
+        job.append(slice, 0.0, make_fmt(fg, Color32::TRANSPARENT));
     }
 }

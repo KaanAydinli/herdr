@@ -47,7 +47,6 @@ impl DocKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MarkdownMode {
     Preview,
-    Split,
     Source,
 }
 
@@ -60,7 +59,6 @@ pub(crate) enum DocxMode {
 pub(crate) struct OpenDocument {
     pub(crate) path: String,
     pub(crate) name: String,
-    pub(crate) ext: String,
     pub(crate) kind: DocKind,
     pub(crate) loading: bool,
     pub(crate) saving: bool,
@@ -81,10 +79,6 @@ pub(crate) struct OpenDocument {
 impl OpenDocument {
     pub(crate) fn loading(path: String, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let name = backend::file_name(&path).to_owned();
-        let ext = name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_owned())
-            .unwrap_or_default();
         let kind = DocKind::from_path(&path);
         let paged =
             matches!(kind, DocKind::Pdf | DocKind::Docx).then(|| PagedDocViewer::new(wake.clone()));
@@ -92,7 +86,6 @@ impl OpenDocument {
         Self {
             path,
             name,
-            ext,
             kind,
             loading: true,
             saving: false,

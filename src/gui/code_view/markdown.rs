@@ -1,12 +1,20 @@
 //! Rich native Markdown renderer styled with Herdr's active palette.
+//!
+//! Uses a proper recursive block model over `pulldown-cmark` so nested lists,
+//! multi-paragraph list items, blockquotes containing lists/code blocks, tables
+//! with header styling, clickable links, task lists, inline code pills, real
+//! bold/italic fonts, and syntax-highlighted fenced code blocks render cleanly.
 
 use egui::text::LayoutJob;
-use egui::{Color32, FontFamily, FontId, Frame, Margin, RichText, Stroke, TextFormat, Ui};
+use egui::{
+    Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke,
+    TextFormat, Ui, Vec2,
+};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use crate::editor::highlight::highlight_text_by_extension;
+use crate::editor::highlight::highlight_styled_lines;
 
-use super::palette::{flat_button, CodePalette};
+use super::palette::{flat_button, mono_bold, sans_bold, CodePalette};
 
 #[derive(Clone)]
 struct InlineRun {
@@ -15,7 +23,7 @@ struct InlineRun {
     italic: bool,
     strike: bool,
     code: bool,
-    link: bool,
+    link: Option<String>,
 }
 
 #[derive(Clone)]
@@ -24,15 +32,9 @@ enum Block {
         level: u8,
         runs: Vec<InlineRun>,
     },
-    Paragraph {
-        runs: Vec<InlineRun>,
-        quote_depth: usize,
-    },
-    ListItem {
-        depth: usize,
-        bullet: String,
-        runs: Vec<InlineRun>,
-    },
+    Paragraph(Vec<InlineRun>),
+    Quote(Vec<Block>),
+    List(Vec<ListItem>),
     CodeBlock {
         lang: String,
         code: String,
@@ -42,6 +44,12 @@ enum Block {
         rows: Vec<Vec<Vec<InlineRun>>>,
     },
     Rule,
+}
+
+#[derive(Clone)]
+struct ListItem {
+    bullet: String,
+    blocks: Vec<Block>,
 }
 
 pub(crate) struct ParsedMarkdown {
@@ -67,22 +75,19 @@ impl ParsedMarkdown {
     }
 
     pub(crate) fn show(&self, ui: &mut Ui, base_font_size: f32, pal: &CodePalette) {
-        let avail = ui.available_width().max(240.0);
-        let max_width = (avail - 40.0).clamp(220.0, 900.0);
-        let left_margin = ((avail - max_width) * 0.5).clamp(16.0, 120.0);
+        let avail = ui.available_width().max(260.0);
+        let max_width = (avail - 48.0).clamp(240.0, 960.0);
+        let left_margin = ((avail - max_width) * 0.5).clamp(20.0, 120.0);
         Frame::NONE
             .inner_margin(Margin {
                 left: left_margin as i8,
-                right: 20,
-                top: 18,
-                bottom: 40,
+                right: 24,
+                top: 20,
+                bottom: 48,
             })
             .show(ui, |ui| {
                 ui.set_max_width(max_width);
-                ui.spacing_mut().item_spacing.y = 8.0;
-                for (idx, block) in self.blocks.iter().enumerate() {
-                    render_block(ui, idx, block, base_font_size, pal);
-                }
+                render_blocks(ui, &self.blocks, base_font_size, pal, 0);
             });
     }
 }
@@ -94,6 +99,44 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
+enum Container {
+    Root(Vec<Block>),
+    Quote(Vec<Block>),
+    List {
+        next_num: Option<u64>,
+        items: Vec<ListItem>,
+    },
+    Item {
+        bullet: String,
+        blocks: Vec<Block>,
+    },
+}
+
+impl Container {
+    fn push_block(&mut self, block: Block) {
+        match self {
+            Self::Root(blocks) | Self::Quote(blocks) | Self::Item { blocks, .. } => {
+                blocks.push(block);
+            }
+            Self::List { items, .. } => {
+                if let Some(last) = items.last_mut() {
+                    last.blocks.push(block);
+                }
+            }
+        }
+    }
+}
+
+fn flush_runs(stack: &mut [Container], runs: &mut Vec<InlineRun>) {
+    if runs.is_empty() {
+        return;
+    }
+    let taken = std::mem::take(runs);
+    if let Some(top) = stack.last_mut() {
+        top.push_block(Block::Paragraph(taken));
+    }
+}
+
 fn parse_blocks(source: &str) -> Vec<Block> {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
@@ -101,27 +144,29 @@ fn parse_blocks(source: &str) -> Vec<Block> {
     opts.insert(Options::ENABLE_TASKLISTS);
     let parser = Parser::new_ext(source, opts);
 
-    let mut blocks = Vec::new();
+    let mut stack = vec![Container::Root(Vec::new())];
     let mut runs: Vec<InlineRun> = Vec::new();
-    let mut bold = false;
-    let mut italic = false;
-    let mut strike = false;
-    let mut link = false;
-    let mut quote_depth: usize = 0;
-    let mut list_stack: Vec<Option<u64>> = Vec::new();
+    let mut bold = 0usize;
+    let mut italic = 0usize;
+    let mut strike = 0usize;
+    let mut link_stack: Vec<String> = Vec::new();
     let mut in_heading: Option<u8> = None;
     let mut in_code_block: Option<(String, String)> = None;
-    let mut in_list_item = false;
-    let mut list_item_bullet = String::new();
+    let mut in_image = false;
 
     let mut in_table = false;
     let mut in_table_head = false;
     let mut table_headers: Vec<Vec<InlineRun>> = Vec::new();
     let mut table_rows: Vec<Vec<Vec<InlineRun>>> = Vec::new();
     let mut current_row: Vec<Vec<InlineRun>> = Vec::new();
-    let mut in_cell = false;
 
-    let push_run = |runs: &mut Vec<InlineRun>, text: String, bold, italic, strike, code, link| {
+    let push_run = |runs: &mut Vec<InlineRun>,
+                    text: String,
+                    bold: bool,
+                    italic: bool,
+                    strike: bool,
+                    code: bool,
+                    link: Option<String>| {
         if text.is_empty() {
             return;
         }
@@ -138,7 +183,7 @@ fn parse_blocks(source: &str) -> Vec<Block> {
     for event in parser {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                runs.clear();
+                flush_runs(&mut stack, &mut runs);
                 in_heading = Some(match level {
                     HeadingLevel::H1 => 1,
                     HeadingLevel::H2 => 2,
@@ -150,105 +195,113 @@ fn parse_blocks(source: &str) -> Vec<Block> {
             }
             Event::End(TagEnd::Heading(_)) => {
                 if let Some(level) = in_heading.take() {
-                    blocks.push(Block::Heading {
-                        level,
-                        runs: std::mem::take(&mut runs),
-                    });
+                    let taken = std::mem::take(&mut runs);
+                    if let Some(top) = stack.last_mut() {
+                        top.push_block(Block::Heading { level, runs: taken });
+                    }
                 }
             }
             Event::Start(Tag::Paragraph) => {
-                if !in_list_item {
-                    runs.clear();
-                }
+                flush_runs(&mut stack, &mut runs);
             }
             Event::End(TagEnd::Paragraph) => {
-                if in_list_item {
-                    if !runs.is_empty() {
-                        blocks.push(Block::ListItem {
-                            depth: list_stack.len().saturating_sub(1),
-                            bullet: std::mem::take(&mut list_item_bullet),
-                            runs: std::mem::take(&mut runs),
-                        });
+                flush_runs(&mut stack, &mut runs);
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                flush_runs(&mut stack, &mut runs);
+                stack.push(Container::Quote(Vec::new()));
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                flush_runs(&mut stack, &mut runs);
+                if let Some(Container::Quote(blocks)) = stack.pop() {
+                    if let Some(top) = stack.last_mut() {
+                        top.push_block(Block::Quote(blocks));
                     }
-                } else if !runs.is_empty() {
-                    blocks.push(Block::Paragraph {
-                        runs: std::mem::take(&mut runs),
-                        quote_depth,
-                    });
                 }
             }
-            Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
-            Event::End(TagEnd::BlockQuote(_)) => quote_depth = quote_depth.saturating_sub(1),
             Event::Start(Tag::List(start)) => {
-                if in_list_item && !runs.is_empty() {
-                    blocks.push(Block::ListItem {
-                        depth: list_stack.len().saturating_sub(1),
-                        bullet: std::mem::take(&mut list_item_bullet),
-                        runs: std::mem::take(&mut runs),
-                    });
-                }
-                list_stack.push(start);
+                flush_runs(&mut stack, &mut runs);
+                stack.push(Container::List {
+                    next_num: start,
+                    items: Vec::new(),
+                });
             }
             Event::End(TagEnd::List(_)) => {
-                list_stack.pop();
+                flush_runs(&mut stack, &mut runs);
+                if let Some(Container::List { items, .. }) = stack.pop() {
+                    if let Some(top) = stack.last_mut() {
+                        top.push_block(Block::List(items));
+                    }
+                }
             }
             Event::Start(Tag::Item) => {
-                in_list_item = true;
-                runs.clear();
-                list_item_bullet = match list_stack.last_mut() {
-                    Some(Some(num)) => {
+                flush_runs(&mut stack, &mut runs);
+                let bullet = match stack.last_mut() {
+                    Some(Container::List {
+                        next_num: Some(num),
+                        ..
+                    }) => {
                         let s = format!("{num}.");
                         *num += 1;
                         s
                     }
                     _ => "•".to_owned(),
                 };
+                stack.push(Container::Item {
+                    bullet,
+                    blocks: Vec::new(),
+                });
             }
             Event::End(TagEnd::Item) => {
-                if !runs.is_empty() {
-                    blocks.push(Block::ListItem {
-                        depth: list_stack.len().saturating_sub(1),
-                        bullet: std::mem::take(&mut list_item_bullet),
-                        runs: std::mem::take(&mut runs),
-                    });
+                flush_runs(&mut stack, &mut runs);
+                if let Some(Container::Item { bullet, blocks }) = stack.pop() {
+                    if let Some(Container::List { items, .. }) = stack.last_mut() {
+                        items.push(ListItem { bullet, blocks });
+                    }
                 }
-                in_list_item = false;
             }
             Event::TaskListMarker(checked) => {
-                list_item_bullet = if checked {
-                    "☑".to_owned()
-                } else {
-                    "☐".to_owned()
-                };
+                if let Some(Container::Item { bullet, .. }) = stack.last_mut() {
+                    *bullet = if checked { "☑".into() } else { "☐".into() };
+                }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
+                flush_runs(&mut stack, &mut runs);
                 let lang = match kind {
-                    CodeBlockKind::Fenced(info) => {
-                        info.split_whitespace().next().unwrap_or("").to_owned()
-                    }
+                    CodeBlockKind::Fenced(info) => info
+                        .split(|c: char| c.is_whitespace() || c == ',')
+                        .next()
+                        .unwrap_or("")
+                        .to_owned(),
                     CodeBlockKind::Indented => String::new(),
                 };
                 in_code_block = Some((lang, String::new()));
             }
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((lang, code)) = in_code_block.take() {
-                    blocks.push(Block::CodeBlock {
-                        lang,
-                        code: code.trim_end_matches('\n').to_owned(),
-                    });
+                    if let Some(top) = stack.last_mut() {
+                        top.push_block(Block::CodeBlock {
+                            lang,
+                            code: code.trim_end_matches('\n').to_owned(),
+                        });
+                    }
                 }
             }
             Event::Start(Tag::Table(_)) => {
+                flush_runs(&mut stack, &mut runs);
                 in_table = true;
                 table_headers.clear();
                 table_rows.clear();
             }
             Event::End(TagEnd::Table) => {
                 in_table = false;
-                blocks.push(Block::Table {
+                let block = Block::Table {
                     headers: std::mem::take(&mut table_headers),
                     rows: std::mem::take(&mut table_rows),
-                });
+                };
+                if let Some(top) = stack.last_mut() {
+                    top.push_block(block);
+                }
             }
             Event::Start(Tag::TableHead) => {
                 in_table_head = true;
@@ -260,35 +313,43 @@ fn parse_blocks(source: &str) -> Vec<Block> {
             }
             Event::Start(Tag::TableRow) => current_row.clear(),
             Event::End(TagEnd::TableRow) => table_rows.push(std::mem::take(&mut current_row)),
-            Event::Start(Tag::TableCell) => {
-                in_cell = true;
-                runs.clear();
+            Event::Start(Tag::TableCell) => runs.clear(),
+            Event::End(TagEnd::TableCell) => current_row.push(std::mem::take(&mut runs)),
+            Event::Start(Tag::Strong) => bold += 1,
+            Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
+            Event::Start(Tag::Emphasis) => italic += 1,
+            Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
+            Event::Start(Tag::Strikethrough) => strike += 1,
+            Event::End(TagEnd::Strikethrough) => strike = strike.saturating_sub(1),
+            Event::Start(Tag::Link { dest_url, .. }) => link_stack.push(dest_url.into_string()),
+            Event::End(TagEnd::Link) => {
+                link_stack.pop();
             }
-            Event::End(TagEnd::TableCell) => {
-                in_cell = false;
-                current_row.push(std::mem::take(&mut runs));
-            }
-            Event::Start(Tag::Strong) => bold = true,
-            Event::End(TagEnd::Strong) => bold = false,
-            Event::Start(Tag::Emphasis) => italic = true,
-            Event::End(TagEnd::Emphasis) => italic = false,
-            Event::Start(Tag::Strikethrough) => strike = true,
-            Event::End(TagEnd::Strikethrough) => strike = false,
-            Event::Start(Tag::Link { .. }) => link = true,
-            Event::End(TagEnd::Link) => link = false,
+            Event::Start(Tag::Image { .. }) => in_image = true,
+            Event::End(TagEnd::Image) => in_image = false,
             Event::Text(text) => {
                 if let Some((_, ref mut code)) = in_code_block {
                     code.push_str(&text);
+                } else if in_image {
+                    push_run(
+                        &mut runs,
+                        format!("[image: {text}]"),
+                        false,
+                        true,
+                        false,
+                        false,
+                        None,
+                    );
                 } else {
-                    let is_bold = bold || (in_table && in_table_head && in_cell);
+                    let is_bold = bold > 0 || (in_table && in_table_head);
                     push_run(
                         &mut runs,
                         text.into_string(),
                         is_bold,
-                        italic,
-                        strike,
+                        italic > 0,
+                        strike > 0,
                         false,
-                        link,
+                        link_stack.last().cloned(),
                     );
                 }
             }
@@ -296,35 +357,98 @@ fn parse_blocks(source: &str) -> Vec<Block> {
                 push_run(
                     &mut runs,
                     code.into_string(),
-                    bold,
-                    italic,
-                    strike,
+                    bold > 0,
+                    italic > 0,
+                    strike > 0,
                     true,
-                    link,
+                    link_stack.last().cloned(),
+                );
+            }
+            Event::InlineHtml(html) | Event::Html(html) => {
+                let trimmed = html.trim();
+                if !trimmed.is_empty() {
+                    if let Some((_, ref mut code)) = in_code_block {
+                        code.push_str(&html);
+                    } else if trimmed.eq_ignore_ascii_case("<br>")
+                        || trimmed.eq_ignore_ascii_case("<br/>")
+                        || trimmed.eq_ignore_ascii_case("<br />")
+                    {
+                        push_run(&mut runs, "\n".into(), false, false, false, false, None);
+                    } else {
+                        push_run(
+                            &mut runs,
+                            trimmed.to_owned(),
+                            false,
+                            false,
+                            false,
+                            true,
+                            None,
+                        );
+                    }
+                }
+            }
+            Event::FootnoteReference(name) => {
+                push_run(
+                    &mut runs,
+                    format!("[{name}]"),
+                    false,
+                    false,
+                    false,
+                    true,
+                    None,
                 );
             }
             Event::SoftBreak => {
                 if let Some((_, ref mut code)) = in_code_block {
                     code.push('\n');
                 } else {
-                    push_run(&mut runs, " ".into(), bold, italic, strike, false, link);
+                    push_run(
+                        &mut runs,
+                        " ".into(),
+                        bold > 0,
+                        italic > 0,
+                        strike > 0,
+                        false,
+                        link_stack.last().cloned(),
+                    );
                 }
             }
             Event::HardBreak => {
                 if let Some((_, ref mut code)) = in_code_block {
                     code.push('\n');
                 } else {
-                    push_run(&mut runs, "\n".into(), bold, italic, strike, false, link);
+                    push_run(&mut runs, "\n".into(), false, false, false, false, None);
                 }
             }
-            Event::Rule => blocks.push(Block::Rule),
+            Event::Rule => {
+                flush_runs(&mut stack, &mut runs);
+                if let Some(top) = stack.last_mut() {
+                    top.push_block(Block::Rule);
+                }
+            }
             _ => {}
         }
     }
-    if !runs.is_empty() {
-        blocks.push(Block::Paragraph { runs, quote_depth });
+    flush_runs(&mut stack, &mut runs);
+    while stack.len() > 1 {
+        let popped = stack.pop();
+        if let (Some(top), Some(c)) = (stack.last_mut(), popped) {
+            match c {
+                Container::Quote(blocks) => top.push_block(Block::Quote(blocks)),
+                Container::List { items, .. } => top.push_block(Block::List(items)),
+                Container::Item { bullet, blocks } => {
+                    if let Container::List { items, .. } = top {
+                        items.push(ListItem { bullet, blocks });
+                    }
+                }
+                Container::Root(_) => {}
+            }
+        }
     }
-    blocks
+    match stack.pop() {
+        Some(Container::Root(blocks)) => blocks,
+        _ => Vec::new(),
+    }
 }
 
 fn build_layout_job(
@@ -336,20 +460,32 @@ fn build_layout_job(
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     for run in runs {
+        let is_bold = run.bold || force_bold;
+        let family = if run.code {
+            if is_bold {
+                mono_bold()
+            } else {
+                FontFamily::Monospace
+            }
+        } else if is_bold {
+            sans_bold()
+        } else {
+            FontFamily::Proportional
+        };
         let format = TextFormat {
             font_id: FontId::new(
-                if run.code { font_size * 0.9 } else { font_size },
                 if run.code {
-                    FontFamily::Monospace
+                    font_size * 0.90
                 } else {
-                    FontFamily::Proportional
+                    font_size
                 },
+                family,
             ),
             color: if run.code {
-                pal.yellow
-            } else if run.link {
+                pal.green
+            } else if run.link.is_some() {
                 pal.accent
-            } else if run.bold || force_bold {
+            } else if is_bold {
                 pal.text
             } else {
                 default_color
@@ -360,7 +496,7 @@ fn build_layout_job(
                 Color32::TRANSPARENT
             },
             italics: run.italic,
-            underline: if run.link {
+            underline: if run.link.is_some() {
                 Stroke::new(1.0, pal.accent)
             } else {
                 Stroke::NONE
@@ -382,160 +518,204 @@ fn build_layout_job(
     job
 }
 
-fn render_block(ui: &mut Ui, idx: usize, block: &Block, base: f32, pal: &CodePalette) {
-    match block {
-        Block::Heading { level, runs } => {
-            let scale = match level {
-                1 => 1.65,
-                2 => 1.38,
-                3 => 1.18,
-                4 => 1.06,
-                _ => 1.0,
-            };
-            if idx > 0 {
-                ui.add_space(if *level <= 2 { 10.0 } else { 5.0 });
+fn render_blocks(ui: &mut Ui, blocks: &[Block], base: f32, pal: &CodePalette, salt_prefix: usize) {
+    ui.spacing_mut().item_spacing.y = (base * 0.62).clamp(6.0, 14.0);
+    for (idx, block) in blocks.iter().enumerate() {
+        let id = salt_prefix.wrapping_mul(31).wrapping_add(idx + 1);
+        match block {
+            Block::Heading { level, runs } => {
+                let scale = match level {
+                    1 => 1.65,
+                    2 => 1.38,
+                    3 => 1.18,
+                    4 => 1.05,
+                    _ => 0.98,
+                };
+                if idx > 0 {
+                    ui.add_space(if *level <= 2 { base * 0.7 } else { base * 0.35 });
+                }
+                let color = match level {
+                    1 => pal.tab_active_bg,
+                    2 => pal.accent,
+                    _ => pal.text,
+                };
+                let job = build_layout_job(runs, base * scale, color, true, pal);
+                ui.add(egui::Label::new(job).selectable(true).wrap());
+                if *level <= 2 {
+                    let (rect, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, pal.surface_dim);
+                }
             }
-            let color = if *level == 1 { pal.accent } else { pal.text };
-            let job = build_layout_job(runs, base * scale, color, true, pal);
-            ui.add(egui::Label::new(job).selectable(true).wrap());
-            if *level <= 2 {
-                let (rect, _) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 1.0),
-                    egui::Sense::hover(),
-                );
-                ui.painter().rect_filled(rect, 0.0, pal.surface_dim);
+            Block::Paragraph(runs) => {
+                let job = build_layout_job(runs, base, pal.text, false, pal);
+                ui.add(egui::Label::new(job).selectable(true).wrap());
             }
-        }
-        Block::Paragraph { runs, quote_depth } => {
-            if *quote_depth > 0 {
-                let indent = (*quote_depth as f32) * 10.0;
-                Frame::NONE
+            Block::Quote(inner) => {
+                let start = ui.cursor().min;
+                let resp = Frame::NONE
                     .fill(pal.panel_bg)
                     .inner_margin(Margin {
-                        left: (indent as i8).saturating_add(10),
+                        left: 14,
                         right: 12,
-                        top: 6,
-                        bottom: 6,
+                        top: 8,
+                        bottom: 8,
                     })
-                    .stroke(Stroke::new(1.0, pal.surface_dim))
-                    .corner_radius(2.0)
+                    .corner_radius(CornerRadius::same(2))
                     .show(ui, |ui| {
-                        let job = build_layout_job(runs, base, pal.subtext0, false, pal);
-                        ui.add(egui::Label::new(job).selectable(true).wrap());
+                        ui.set_min_width((ui.available_width() - 4.0).max(60.0));
+                        render_blocks(ui, inner, base * 0.97, pal, id);
                     });
-            } else {
-                let job = build_layout_job(runs, base, pal.subtext0, false, pal);
-                ui.add(egui::Label::new(job).selectable(true).wrap());
+                let bar = Rect::from_min_size(start, Vec2::new(3.0, resp.response.rect.height()));
+                ui.painter().rect_filled(bar, 0.0, pal.accent);
             }
-        }
-        Block::ListItem {
-            depth,
-            bullet,
-            runs,
-        } => {
-            ui.horizontal_top(|ui| {
-                ui.add_space((*depth as f32) * 16.0 + 4.0);
-                ui.label(RichText::new(bullet).size(base).color(pal.accent));
-                let job = build_layout_job(runs, base, pal.subtext0, false, pal);
-                ui.add(egui::Label::new(job).selectable(true).wrap());
-            });
-        }
-        Block::CodeBlock { lang, code } => {
-            Frame::NONE
-                .fill(pal.panel_bg)
-                .stroke(Stroke::new(1.0, pal.surface_dim))
-                .corner_radius(2.0)
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if !lang.is_empty() {
-                            ui.label(
-                                RichText::new(lang)
-                                    .font(FontId::monospace(base * 0.8))
-                                    .color(pal.overlay0),
+            Block::List(items) => {
+                ui.spacing_mut().item_spacing.y = (base * 0.35).clamp(4.0, 8.0);
+                for (item_idx, item) in items.iter().enumerate() {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(6.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(base * 1.4, base * 1.3),
+                            egui::Layout::left_to_right(egui::Align::Min),
+                            |ui| {
+                                ui.label(
+                                    RichText::new(&item.bullet)
+                                        .font(FontId::new(base, sans_bold()))
+                                        .color(pal.accent),
+                                );
+                            },
+                        );
+                        ui.vertical(|ui| {
+                            render_blocks(
+                                ui,
+                                &item.blocks,
+                                base,
+                                pal,
+                                id.wrapping_mul(17).wrapping_add(item_idx),
                             );
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if flat_button(ui, "copy", false, true, pal).clicked() {
-                                ui.ctx().copy_text(code.clone());
-                            }
                         });
                     });
-                    ui.add_space(4.0);
-                    let mut job = LayoutJob::default();
-                    let font = FontId::monospace(base * 0.9);
-                    let highlighted = highlight_text_by_extension(lang, code);
-                    for (line_idx, segs) in highlighted.iter().enumerate() {
-                        if line_idx > 0 {
-                            job.append("\n", 0.0, TextFormat::simple(font.clone(), pal.text));
-                        }
-                        for (seg, rgb) in segs {
-                            let color = if *rgb == [204, 204, 204] {
-                                pal.text
-                            } else {
-                                Color32::from_rgb(rgb[0], rgb[1], rgb[2])
-                            };
-                            job.append(seg, 0.0, TextFormat::simple(font.clone(), color));
-                        }
-                    }
-                    egui::ScrollArea::horizontal()
-                        .id_salt(("md-code", idx))
-                        .show(ui, |ui| {
-                            ui.add(egui::Label::new(job).selectable(true).extend());
-                        });
-                });
-        }
-        Block::Table { headers, rows } => {
-            Frame::NONE
-                .fill(pal.panel_bg)
-                .stroke(Stroke::new(1.0, pal.surface_dim))
-                .corner_radius(2.0)
-                .inner_margin(Margin::same(8))
-                .show(ui, |ui| {
-                    egui::ScrollArea::horizontal()
-                        .id_salt(("md-table", idx))
-                        .show(ui, |ui| {
-                            egui::Grid::new(("md-table-grid", idx))
-                                .striped(true)
-                                .spacing([16.0, 6.0])
-                                .show(ui, |ui| {
-                                    if !headers.is_empty() {
-                                        for cell in headers {
-                                            let job = build_layout_job(
-                                                cell,
-                                                base * 0.95,
-                                                pal.text,
-                                                true,
-                                                pal,
-                                            );
-                                            ui.add(egui::Label::new(job).selectable(true).wrap());
-                                        }
-                                        ui.end_row();
+                }
+            }
+            Block::CodeBlock { lang, code } => {
+                Frame::NONE
+                    .fill(pal.panel_bg)
+                    .stroke(Stroke::new(1.0, pal.surface_dim))
+                    .corner_radius(CornerRadius::same(2))
+                    .inner_margin(Margin::symmetric(12, 9))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if !lang.is_empty() {
+                                ui.label(
+                                    RichText::new(lang)
+                                        .font(FontId::monospace(base * 0.80))
+                                        .color(pal.overlay0),
+                                );
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if flat_button(ui, "copy", false, true, base * 0.78, pal)
+                                        .clicked()
+                                    {
+                                        ui.ctx().copy_text(code.clone());
                                     }
-                                    for row in rows {
-                                        for cell in row {
-                                            let job = build_layout_job(
-                                                cell,
-                                                base * 0.95,
-                                                pal.subtext0,
-                                                false,
-                                                pal,
-                                            );
-                                            ui.add(egui::Label::new(job).selectable(true).wrap());
-                                        }
-                                        ui.end_row();
-                                    }
-                                });
+                                },
+                            );
                         });
-                });
-        }
-        Block::Rule => {
-            ui.add_space(4.0);
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 0.0, pal.surface_dim);
-            ui.add_space(4.0);
+                        ui.add_space(4.0);
+                        let mut job = LayoutJob::default();
+                        let font_size = base * 0.90;
+                        let highlighted = highlight_styled_lines(lang, code);
+                        for (line_idx, segs) in highlighted.iter().enumerate() {
+                            if line_idx > 0 {
+                                job.append(
+                                    "\n",
+                                    0.0,
+                                    TextFormat::simple(FontId::monospace(font_size), pal.text),
+                                );
+                            }
+                            for seg in segs {
+                                let family = if seg.bold {
+                                    mono_bold()
+                                } else {
+                                    FontFamily::Monospace
+                                };
+                                let mut fmt = TextFormat::simple(
+                                    FontId::new(font_size, family),
+                                    Color32::from_rgb(seg.rgb[0], seg.rgb[1], seg.rgb[2]),
+                                );
+                                fmt.italics = seg.italic;
+                                job.append(&seg.text, 0.0, fmt);
+                            }
+                        }
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("md-code", id))
+                            .show(ui, |ui| {
+                                ui.add(egui::Label::new(job).selectable(true).extend());
+                            });
+                    });
+            }
+            Block::Table { headers, rows } => {
+                Frame::NONE
+                    .fill(pal.panel_bg)
+                    .stroke(Stroke::new(1.0, pal.surface_dim))
+                    .corner_radius(CornerRadius::same(2))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("md-table", id))
+                            .show(ui, |ui| {
+                                egui::Grid::new(("md-table-grid", id))
+                                    .striped(true)
+                                    .spacing([18.0, 7.0])
+                                    .show(ui, |ui| {
+                                        if !headers.is_empty() {
+                                            for cell in headers {
+                                                let job = build_layout_job(
+                                                    cell,
+                                                    base * 0.94,
+                                                    pal.tab_active_bg,
+                                                    true,
+                                                    pal,
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(job).selectable(true).wrap(),
+                                                );
+                                            }
+                                            ui.end_row();
+                                        }
+                                        for row in rows {
+                                            for cell in row {
+                                                let job = build_layout_job(
+                                                    cell,
+                                                    base * 0.94,
+                                                    pal.text,
+                                                    false,
+                                                    pal,
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(job).selectable(true).wrap(),
+                                                );
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    });
+            }
+            Block::Rule => {
+                ui.add_space(4.0);
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+                let y = rect.center().y;
+                ui.painter().line_segment(
+                    [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
+                    Stroke::new(1.0, pal.surface1),
+                );
+                ui.add_space(4.0);
+            }
         }
     }
 }

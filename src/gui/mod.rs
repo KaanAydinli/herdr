@@ -371,41 +371,43 @@ impl App {
             None
         };
         let overlay_scissor = self.overlay_scissor();
-        let egui_output =
-            if let (Some(pane_rect), Some(egui_winit)) = (pane_logical, self.egui_winit.as_mut()) {
-                let raw_input = egui_winit.take_egui_input(&window);
-                let mut still_visible = true;
-                let full_output = self.egui_ctx.run(raw_input, |ctx| {
-                    still_visible =
-                        self.code_view
-                            .show(ctx, &self.shell_context, &self.theme, pane_rect);
-                });
-                egui_winit.handle_platform_output(&window, full_output.platform_output);
-                if !still_visible {
-                    self.egui_pointer_captured = false;
-                    window.set_cursor(CursorIcon::Default);
-                    window.request_redraw();
-                    None
-                } else {
-                    if full_output
-                        .viewport_output
-                        .values()
-                        .any(|out| out.repaint_delay <= Duration::from_millis(50))
-                    {
-                        window.request_redraw();
-                    }
-                    let primitives = self
-                        .egui_ctx
-                        .tessellate(full_output.shapes, full_output.pixels_per_point);
-                    Some((
-                        full_output.textures_delta,
-                        primitives,
-                        full_output.pixels_per_point,
-                    ))
-                }
-            } else {
+        let base_px = self.logical_size();
+        let egui_output = if let (Some(pane_rect), Some(egui_winit)) =
+            (pane_logical, self.egui_winit.as_mut())
+        {
+            let raw_input = egui_winit.take_egui_input(&window);
+            let mut still_visible = true;
+            let full_output = self.egui_ctx.run(raw_input, |ctx| {
+                still_visible =
+                    self.code_view
+                        .show(ctx, &self.shell_context, &self.theme, base_px, pane_rect);
+            });
+            egui_winit.handle_platform_output(&window, full_output.platform_output);
+            if !still_visible {
+                self.egui_pointer_captured = false;
+                window.set_cursor(CursorIcon::Default);
+                window.request_redraw();
                 None
-            };
+            } else {
+                if full_output
+                    .viewport_output
+                    .values()
+                    .any(|out| out.repaint_delay <= Duration::from_millis(50))
+                {
+                    window.request_redraw();
+                }
+                let primitives = self
+                    .egui_ctx
+                    .tessellate(full_output.shapes, full_output.pixels_per_point);
+                Some((
+                    full_output.textures_delta,
+                    primitives,
+                    full_output.pixels_per_point,
+                ))
+            }
+        } else {
+            None
+        };
 
         let Some(renderer) = self.renderer.as_mut() else {
             return;

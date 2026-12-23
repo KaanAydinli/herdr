@@ -1,11 +1,20 @@
 //! Theme bridge between Herdr's live shell `Palette` + `Theme` and the native
 //! GUI Code View. Every surface, border, button, tab, and text color derives
-//! from Herdr's active palette so the Code View matches the sidebar & git graph.
+//! from Herdr's active palette so the Code View matches the sidebar & git graph,
+//! with lighter blue file tabs to clearly differentiate them from terminal tabs.
 
-use egui::{Color32, Context, CornerRadius, FontId, RichText, Stroke, Style, Visuals};
+use egui::{Color32, Context, CornerRadius, FontFamily, FontId, RichText, Stroke, Style, Visuals};
 
 use crate::gui::theme::{Rgb, Theme};
 use crate::gui_host::{GuiColor, ShellPalette};
+
+pub(crate) fn sans_bold() -> FontFamily {
+    FontFamily::Name("sans-bold".into())
+}
+
+pub(crate) fn mono_bold() -> FontFamily {
+    FontFamily::Name("mono-bold".into())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CodePalette {
@@ -20,6 +29,11 @@ pub(crate) struct CodePalette {
     pub(crate) surface_dim: Color32,
     pub(crate) accent: Color32,
     pub(crate) accent_fg: Color32,
+    /// Lighter blue tint for opened file tabs so they stand apart from Herdr's top terminal tabs.
+    pub(crate) tab_active_bg: Color32,
+    pub(crate) tab_active_fg: Color32,
+    pub(crate) tab_inactive_bg: Color32,
+    pub(crate) tab_hover_bg: Color32,
     pub(crate) text: Color32,
     pub(crate) subtext0: Color32,
     pub(crate) overlay0: Color32,
@@ -34,6 +48,12 @@ pub(crate) struct CodePalette {
 
 fn c32(rgb: Rgb) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| ((f32::from(x) * (1.0 - t) + f32::from(y) * t).round()) as u8;
+    Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
 }
 
 fn resolve(color: GuiColor, fallback: Rgb, theme: &Theme) -> Color32 {
@@ -67,6 +87,21 @@ impl CodePalette {
         let blue = resolve(shell.blue, theme.palette[4], theme);
         let teal = resolve(shell.teal, theme.palette[6], theme);
 
+        // Distinct lighter ice/sky blue for the active opened file tab so it clearly
+        // separates from Herdr's darker accent terminal tab right above it.
+        let tab_active_bg = if theme.dark {
+            mix(accent, Color32::from_rgb(228, 240, 255), 0.36)
+        } else {
+            mix(accent, Color32::WHITE, 0.35)
+        };
+        let tab_active_fg = if theme.dark {
+            Color32::from_rgb(17, 20, 31)
+        } else {
+            Color32::from_rgb(18, 24, 38)
+        };
+        let tab_inactive_bg = mix(surface0, accent, 0.14);
+        let tab_hover_bg = mix(surface1, accent, 0.24);
+
         Self {
             dark: theme.dark,
             bg,
@@ -79,6 +114,10 @@ impl CodePalette {
             surface_dim,
             accent,
             accent_fg,
+            tab_active_bg,
+            tab_active_fg,
+            tab_inactive_bg,
+            tab_hover_bg,
             text,
             subtext0,
             overlay0,
@@ -92,8 +131,14 @@ impl CodePalette {
         }
     }
 
-    /// Configures `egui` visuals and spacing to match Herdr's flat, crisp TUI/GUI chrome.
     pub(crate) fn apply_to_egui(&self, ctx: &Context) {
+        // Disable egui's built-in Ctrl+ / Ctrl- global UI zoom so Ctrl+ never
+        // double-zooms or overflows the Code View pane rect.
+        ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+        });
+        ctx.set_zoom_factor(1.0);
+
         let mut visuals = if self.dark {
             Visuals::dark()
         } else {
@@ -117,7 +162,6 @@ impl CodePalette {
         visuals.selection.bg_fill = self.selection_bg;
         visuals.selection.stroke = Stroke::new(1.0, self.accent);
 
-        // Flat, borderless-at-rest widgets matching Herdr's tab bar and sidebar.
         let r = CornerRadius::same(2);
         visuals.widgets.noninteractive.bg_fill = self.panel_bg;
         visuals.widgets.noninteractive.weak_bg_fill = self.panel_bg;
@@ -155,12 +199,12 @@ impl CodePalette {
             visuals,
             ..Default::default()
         };
-        style.spacing.item_spacing = egui::vec2(4.0, 2.0);
-        style.spacing.button_padding = egui::vec2(6.0, 2.0);
+        style.spacing.item_spacing = egui::vec2(5.0, 2.0);
+        style.spacing.button_padding = egui::vec2(7.0, 3.0);
         style.spacing.scroll = egui::style::ScrollStyle {
             floating: true,
             bar_width: 6.0,
-            handle_min_length: 20.0,
+            handle_min_length: 22.0,
             bar_inner_margin: 2.0,
             bar_outer_margin: 2.0,
             floating_width: 4.0,
@@ -177,30 +221,35 @@ impl CodePalette {
     }
 }
 
-/// Flat toolbar button styled like Herdr's tab bar controls.
+/// Flat toolbar button styled like Herdr's tab bar controls, scaled with `font_px`.
 pub(crate) fn flat_button(
     ui: &mut egui::Ui,
     text: &str,
     active: bool,
     enabled: bool,
+    font_px: f32,
     pal: &CodePalette,
 ) -> egui::Response {
     let fg = if !enabled {
         pal.overlay0
     } else if active {
-        pal.accent_fg
+        pal.tab_active_fg
     } else {
         pal.overlay1
     };
     let fill = if active {
-        pal.accent
+        pal.tab_active_bg
     } else {
         Color32::TRANSPARENT
     };
-    let btn = egui::Button::new(RichText::new(text).font(FontId::monospace(12.0)).color(fg))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(2));
+    let btn = egui::Button::new(
+        RichText::new(text)
+            .font(FontId::monospace(font_px))
+            .color(fg),
+    )
+    .fill(fill)
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(2));
     ui.add_enabled(enabled, btn)
 }
 
@@ -244,14 +293,4 @@ pub(crate) fn truncate_to_width(
     let mut out: String = chars[..lo].iter().collect();
     out.push('…');
     out
-}
-
-/// Keeps the trailing end of a long path (`…/depression/report.pdf`).
-pub(crate) fn path_tail(path: &str, max_chars: usize) -> String {
-    let count = path.chars().count();
-    if count <= max_chars || max_chars < 4 {
-        return path.to_owned();
-    }
-    let tail: String = path.chars().skip(count - (max_chars - 1)).collect();
-    format!("…{tail}")
 }
